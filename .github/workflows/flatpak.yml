@@ -21,7 +21,7 @@ jobs:
       image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
       options: --privileged
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Offline sources for npm and cargo
         run: sh flatpak/generate-sources.sh
@@ -35,7 +35,7 @@ jobs:
           echo "BUNDLE=Dev.Cleaner_${VERSION}_x86_64.flatpak" >> "$GITHUB_ENV"
           flatpak build-bundle repo "Dev.Cleaner_${VERSION}_x86_64.flatpak" dev.tripto.dev-cleaner
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: flatpak
           path: ${{ env.BUNDLE }}

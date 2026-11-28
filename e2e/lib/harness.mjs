@@ -121,7 +121,8 @@ export async function launch({ keepData = false, windowState, realHome = false, 
   if (realHome) delete env.DEV_CLEANER_FAKE_HOME
   else env.DEV_CLEANER_FAKE_HOME = FAKE_HOME
   const driver = spawn(
-    path.join(process.env.USERPROFILE ?? "", ".cargo", "bin", "tauri-driver.exe"),
+    // `cargo install tauri-driver` puts it in $CARGO_HOME/bin (default ~/.cargo).
+    path.join(process.env.CARGO_HOME || path.join(process.env.USERPROFILE ?? "", ".cargo"), "bin", "tauri-driver.exe"),
     ["--port", String(port), "--native-port", String(nativePort), "--native-driver", EDGE_DRIVER],
     { stdio: "ignore", windowsHide: true, env },
   )

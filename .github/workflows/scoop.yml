@@ -1,0 +1,30 @@
+name: Update Scoop bucket
+
+# When a release is published (drafts are skipped), run the Excavator in
+# t21dev/scoop-bucket so `scoop update dev-cleaner` sees it within minutes.
+# The bucket's own hourly schedule also picks releases up, but GitHub often
+# skips scheduled runs for hours.
+#
+# Needs SCOOP_BUCKET_TOKEN: a fine-grained token with Actions: Read and
+# write on t21dev/scoop-bucket. Without it this step is skipped with a note
+# and the schedule still catches up.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+jobs:
+  excavate:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run the bucket's Excavator
+        env:
+          GH_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::SCOOP_BUCKET_TOKEN isn't set; the bucket's hourly schedule will pick this release up."
+            exit 0
+          fi
+          gh workflow run excavator.yml -R t21dev/scoop-bucket
+          echo "Excavator started in t21dev/scoop-bucket."

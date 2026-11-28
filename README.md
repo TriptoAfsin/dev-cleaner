@@ -136,7 +136,7 @@ npm run version:minor -- --tag   # new features
 git push && git push --tags
 ```
 
-Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`: Windows (msi, setup exe, portable zip), macOS (arm64, x64) and Linux (AppImage, deb, rpm) builds, a draft release with notes from `CHANGELOG.md`, and `SHA256SUMS.txt`. Homebrew and Scoop pick up new releases automatically; WinGet gets a PR from `.github/workflows/winget.yml` (see `packaging/winget/README.md`).
+Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`: Windows (msi, setup exe, portable zip), macOS (arm64, x64) and Linux (AppImage, deb, rpm) builds, a draft release with notes from `CHANGELOG.md`, and `SHA256SUMS.txt`. Homebrew picks up new releases automatically; Scoop is updated as soon as the release is published (`.github/workflows/scoop.yml` runs the bucket's Excavator, with its hourly schedule as a fallback); WinGet gets a PR from `.github/workflows/winget.yml` (see `packaging/winget/README.md`).
 
 ## License
 
