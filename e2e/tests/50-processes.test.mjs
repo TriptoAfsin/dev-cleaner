@@ -60,6 +60,9 @@ test("End task on a process asks first and then ends it", async () => {
   await s.waitFor(() => s.byText("[role=dialog]", "End powershell"), "confirm dialog")
   await ctx.click("confirm-kill")
   await s.waitFor(() => child.exitCode !== null || child.signalCode !== null, "child ended", { timeout: 8000 })
+  // The dialog closes when the backend call returns, which can be after the
+  // process is gone on a busy machine; the next test needs the sidebar.
+  await s.waitFor(() => s.exec(`return !document.querySelector('[role=dialog]')`), "the confirm dialog to close", { timeout: 15000 })
   killTree(child.pid)
 })
 
