@@ -77,6 +77,10 @@ pub struct FileUndo {
     pub path: String,
     pub previous: Option<String>,
     pub written: String,
+    /// The `(key, value)` pairs we added, so undo can take out just those
+    /// after the file changed. Empty in entries from before 0.7.2.
+    #[serde(default)]
+    pub added: Vec<(String, String)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -122,7 +126,8 @@ fn save_journal(app: &AppHandle, j: &[JournalEntry]) -> R<()> {
 // ---------------------------------------------------------------- INI (.wslconfig)
 
 fn ini_section(line: &str) -> Option<String> {
-    let l = line.trim();
+    // A UTF-8 BOM (Notepad) sits in front of the first header.
+    let l = line.trim().trim_start_matches('\u{feff}');
     (l.starts_with('[') && l.ends_with(']')).then(|| l[1..l.len() - 1].trim().to_ascii_lowercase())
 }
 
@@ -213,8 +218,10 @@ pub(crate) fn ini_set(text: &str, section: &str, set: &[(&str, Option<&str>)]) -
             out.extend(missing);
         }
     }
-    let mut s = out.join("\n");
-    s.push('\n');
+    // Keep the file's own line endings.
+    let nl = newline_of(text);
+    let mut s = out.join(nl);
+    s.push_str(nl);
     s
 }
 
@@ -273,7 +280,9 @@ fn wsl_item() -> TuneItem {
 
 fn wsl_apply() -> R<(Undo, String)> {
     let path = wslconfig_path();
-    let previous = std::fs::read_to_string(&path).ok();
+    // A .wslconfig we can't read (UTF-16 from PowerShell's Out-File, say)
+    // must not be taken for empty and replaced.
+    let previous = read_existing(&path)?;
     let text = previous.clone().unwrap_or_default();
     let prev_reclaim = ini_get(&text, "experimental", "autoMemoryReclaim");
     let prev_sparse = ini_get(&text, "experimental", "sparseVhd");
@@ -338,54 +347,226 @@ fn blank_comments(text: &str) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-/// Whether `"key":` appears outside comments.
-pub(crate) fn jsonc_has_key(text: &str, key: &str) -> bool {
-    let clean = blank_comments(text);
-    let needle = format!("\"{key}\"");
-    let mut from = 0;
-    while let Some(i) = clean[from..].find(&needle) {
-        let after = &clean[from + i + needle.len()..];
-        if after.trim_start().starts_with(':') {
-            return true;
-        }
-        from += i + needle.len();
+fn skip_ws(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && b[i].is_ascii_whitespace() {
+        i += 1;
     }
-    false
+    i
 }
 
-/// Insert `entries` (`"key": value` without trailing commas) right after the
-/// first `{`, between marker comments. None when the text has no object.
+/// `i` at an opening quote; the index just past the closing one.
+fn skip_str(b: &[u8], mut i: usize) -> Option<usize> {
+    i += 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'"' => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// The end (exclusive) of the JSON value starting at `i`.
+fn skip_value(b: &[u8], i: usize) -> Option<usize> {
+    match *b.get(i)? {
+        b'"' => skip_str(b, i),
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            let mut j = i;
+            while j < b.len() {
+                match b[j] {
+                    b'"' => {
+                        j = skip_str(b, j)?;
+                        continue;
+                    }
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(j + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+            None
+        }
+        _ => {
+            let mut j = i;
+            while j < b.len() && !matches!(b[j], b',' | b'}' | b']') && !b[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            (j > i).then_some(j)
+        }
+    }
+}
+
+/// One top-level `"key": value` of a JSONC object, as byte offsets.
+#[derive(Debug)]
+struct Entry {
+    key: String,
+    start: usize,
+    value: (usize, usize),
+}
+
+/// The root object's braces and its top-level entries. Comments are skipped;
+/// nested objects (like `"[typescript]": { … }`) are not looked into. None
+/// when the text isn't a JSON object.
+fn jsonc_object(text: &str) -> Option<(usize, usize, Vec<Entry>)> {
+    let clean = blank_comments(text);
+    let b = clean.as_bytes();
+    let bom = if clean.starts_with('\u{feff}') { 3 } else { 0 };
+    let open = skip_ws(b, bom);
+    if b.get(open) != Some(&b'{') {
+        return None;
+    }
+    let mut entries = vec![];
+    let mut i = open + 1;
+    loop {
+        i = skip_ws(b, i);
+        match *b.get(i)? {
+            b'}' => return Some((open, i, entries)),
+            b',' => i += 1,
+            b'"' => {
+                let ke = skip_str(b, i)?;
+                let key = clean[i + 1..ke - 1].to_string();
+                let colon = skip_ws(b, ke);
+                if b.get(colon) != Some(&b':') {
+                    return None;
+                }
+                let vs = skip_ws(b, colon + 1);
+                let ve = skip_value(b, vs)?;
+                entries.push(Entry { key, start: i, value: (vs, ve) });
+                i = ve;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Whether the root object sets `key` (outside comments, at the top level).
+pub(crate) fn jsonc_has_key(text: &str, key: &str) -> bool {
+    jsonc_object(text).is_some_and(|(_, _, es)| es.iter().any(|e| e.key == key))
+}
+
+fn newline_of(text: &str) -> &'static str {
+    if text.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
+/// Insert `entries` (`"key": value` without trailing commas) at the top of
+/// the root object as plain JSON: no comments and no trailing comma, so
+/// strict parsers (jq, scripts, other tools) still read the file. Follows the
+/// file's indentation and line endings. None when the text has no object.
 pub(crate) fn jsonc_insert(text: &str, entries: &[String]) -> Option<String> {
+    let (open, close, existing) = jsonc_object(text)?;
     if entries.is_empty() {
         return Some(text.to_string());
     }
-    let clean = blank_comments(text);
-    let brace = clean.find('{')?;
-    let rest = clean[brace + 1..].trim_start();
-    let empty = rest.starts_with('}');
-    let mut block = format!("\n  {BEGIN} (Dev Cleaner › Responsiveness; undo from its History)\n");
+    let nl = newline_of(text);
+    let indent = existing
+        .first()
+        .and_then(|e| {
+            let line = text[..e.start].rfind('\n').map(|n| n + 1).unwrap_or(0);
+            let pad = &text[line..e.start];
+            (!pad.is_empty() && pad.bytes().all(|c| c == b' ' || c == b'\t')).then(|| pad.to_string())
+        })
+        .unwrap_or_else(|| "  ".into());
+    let empty = existing.is_empty();
+    let mut block = String::new();
     for (i, e) in entries.iter().enumerate() {
-        let last = i + 1 == entries.len();
-        block.push_str("  ");
+        block.push_str(nl);
+        block.push_str(&indent);
         block.push_str(e);
-        if !(last && empty) {
+        if !(empty && i + 1 == entries.len()) {
             block.push(',');
         }
-        block.push('\n');
     }
-    block.push_str("  ");
-    block.push_str(END);
-    let mut out = String::with_capacity(text.len() + block.len());
-    out.push_str(&text[..brace + 1]);
+    let mut out = String::with_capacity(text.len() + block.len() + 2);
+    out.push_str(&text[..open + 1]);
     out.push_str(&block);
     if empty {
-        out.push('\n');
+        // `{}` or `{\n}`: close it on its own line, keeping any comments inside.
+        let inner = text[open + 1..close].trim();
+        out.push_str(nl);
+        if !inner.is_empty() {
+            out.push_str(&indent);
+            out.push_str(inner);
+            out.push_str(nl);
+        }
+        out.push_str(&text[close..]);
+    } else {
+        out.push_str(&text[open + 1..]);
     }
-    out.push_str(&text[brace + 1..]);
     Some(out)
 }
 
-/// Remove the marked block (and the line break before it).
+/// `value` with whitespace outside strings removed, to compare values.
+fn squash(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut in_str = false;
+    let mut esc = false;
+    for c in value.chars() {
+        if in_str {
+            out.push(c);
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+        } else if c == '"' {
+            in_str = true;
+            out.push(c);
+        } else if !c.is_whitespace() {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Remove the top-level `key` if its value is still `value` (one the user
+/// changed is theirs now), with its comma and, when it has one to itself,
+/// its line. None when it isn't there or was changed.
+pub(crate) fn jsonc_remove_key(text: &str, key: &str, value: &str) -> Option<String> {
+    let (_, _, entries) = jsonc_object(text)?;
+    let idx = entries.iter().position(|e| e.key == key)?;
+    let e = &entries[idx];
+    if squash(&text[e.value.0..e.value.1]) != squash(value) {
+        return None;
+    }
+    let clean = blank_comments(text);
+    let b = clean.as_bytes();
+    let mut start = e.start;
+    let mut end = e.value.1;
+    let after = skip_ws(b, end);
+    if b.get(after) == Some(&b',') {
+        end = after + 1;
+    } else if idx > 0 {
+        // The last entry: drop the comma after the one before it instead,
+        // or the one before would be left with a trailing comma.
+        let comma = skip_ws(b, entries[idx - 1].value.1);
+        if b.get(comma) == Some(&b',') {
+            start = comma;
+        }
+    }
+    let line_start = text[..start].rfind('\n').map(|n| n + 1).unwrap_or(0);
+    let tail = text[end..].find('\n').map(|n| end + n + 1).unwrap_or(text.len());
+    let own_line = start == e.start && text[line_start..start].trim().is_empty() && text[end..tail].trim().is_empty();
+    let (from, to) = if own_line { (line_start, tail) } else { (start, end) };
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..from]);
+    out.push_str(&text[to..]);
+    Some(out)
+}
+
+/// Remove the marked block an older version wrote (and the line break before it).
 pub(crate) fn jsonc_remove(text: &str) -> Option<String> {
     let b = text.find(BEGIN)?;
     let e = text[b..].find(END)? + b + END.len();
@@ -403,8 +584,25 @@ pub(crate) fn jsonc_remove(text: &str) -> Option<String> {
     let mut out = String::new();
     out.push_str(&text[..start]);
     out.push_str(&text[e..]);
-    // An object that held only our block was `{\n}`: put back `{}` cleanly.
     Some(out)
+}
+
+/// Take out only the two marker comment lines an older version wrote,
+/// keeping the keys between them. Those comments break strict JSON readers.
+pub(crate) fn strip_markers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let t = line.trim();
+        if t.starts_with(BEGIN) || t == END {
+            continue;
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+fn has_markers(text: &str) -> bool {
+    text.lines().any(|l| l.trim().starts_with(BEGIN))
 }
 
 const EDITORS: &[(&str, &str)] = &[("Code", "VS Code"), ("Code - Insiders", "VS Code Insiders"), ("Cursor", "Cursor"), ("Windsurf", "Windsurf"), ("VSCodium", "VSCodium")];
@@ -430,18 +628,43 @@ fn editor_entries() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
+fn missing_pairs(text: &str) -> Vec<(String, String)> {
+    editor_entries().into_iter().filter(|(k, _)| !jsonc_has_key(text, k)).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
+#[cfg(test)]
 fn missing_entries(text: &str) -> Vec<String> {
-    editor_entries().into_iter().filter(|(k, _)| !jsonc_has_key(text, k)).map(|(k, v)| format!("\"{k}\": {v}")).collect()
+    missing_pairs(text).into_iter().map(|(k, v)| format!("\"{k}\": {v}")).collect()
+}
+
+/// A file's text, None when it doesn't exist. Any other read error (no
+/// access, not UTF-8 such as a UTF-16 file) is an error, so a file we
+/// couldn't read is never taken for empty and written over.
+fn read_existing(path: &Path) -> R<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Could not read {} ({e}); it was left alone.", path.display())),
+    }
+}
+
+/// (would the tweak still change this file, does it carry old marker comments)
+fn editor_state(path: &Path) -> (bool, bool) {
+    match read_existing(path) {
+        Ok(Some(t)) => {
+            let marked = has_markers(&t);
+            (marked || (jsonc_object(&t).is_some() && !missing_pairs(&t).is_empty()), marked)
+        }
+        Ok(None) => (true, false),
+        Err(_) => (false, false),
+    }
 }
 
 fn editors_item() -> TuneItem {
-    let eds = editor_settings();
-    let pending: Vec<&String> = eds
-        .iter()
-        .filter(|(_, p)| !missing_entries(&std::fs::read_to_string(p).unwrap_or_else(|_| "{}".into())).is_empty())
-        .map(|(n, _)| n)
-        .collect();
-    let names: Vec<&str> = eds.iter().map(|(n, _)| n.as_str()).collect();
+    let eds: Vec<(String, (bool, bool))> = editor_settings().into_iter().map(|(n, p)| (n, editor_state(&p))).collect();
+    let pending: Vec<&str> = eds.iter().filter(|(_, (p, _))| *p).map(|(n, _)| n.as_str()).collect();
+    let marked: Vec<&str> = eds.iter().filter(|(_, (_, m))| *m).map(|(n, _)| n.as_str()).collect();
+    let names: Vec<&str> = eds.iter().map(|e| e.0.as_str()).collect();
     let state = if eds.is_empty() { "na" } else if pending.is_empty() { "applied" } else { "available" };
     TuneItem {
         id: "editors".into(),
@@ -450,10 +673,15 @@ fn editors_item() -> TuneItem {
             "No VS Code, Cursor or Windsurf settings found.".into()
         } else if pending.is_empty() {
             format!("{} already {} dependency and build folders.", names.join(", "), if names.len() == 1 { "skips" } else { "skip" })
+        } else if !marked.is_empty() {
+            format!(
+                "{}: an earlier Dev Cleaner left two comment lines in settings.json that strict JSON tools (jq, scripts) can't read. Apply takes them out and keeps your settings.",
+                marked.join(", ")
+            )
         } else {
             format!(
                 "{} {} every file in node_modules, target and dist, and the TypeScript server can grow without a cap.",
-                pending.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "),
+                pending.join(", "),
                 if pending.len() == 1 { "watches" } else { "watch" }
             )
         },
@@ -462,7 +690,7 @@ fn editors_item() -> TuneItem {
         note: "Reload editor windows".into(),
         state: state.into(),
         na_reason: eds.is_empty().then(|| "No VS Code-style editor found.".into()),
-        detail: "Adds these keys to your user settings.json, only where you haven't set them yourself, between two marker comments. Your comments and other settings are kept. The editor's own defaults are included, so nothing they excluded starts being watched.".into(),
+        detail: "Adds these keys to your user settings.json, only where you haven't set them yourself, as plain JSON with no comments, so jq and other tools still read the file. Your comments and other settings are kept. The editor's own defaults are included, so nothing they excluded starts being watched.".into(),
         code: editor_entries().iter().map(|(k, v)| format!("\"{k}\": {v}")).collect::<Vec<_>>().join(",\n"),
         link: None,
     }
@@ -471,29 +699,61 @@ fn editors_item() -> TuneItem {
 fn editors_apply() -> R<(Undo, String)> {
     let mut files = vec![];
     let mut names = vec![];
+    let mut skipped = vec![];
     for (name, path) in editor_settings() {
-        let previous = std::fs::read_to_string(&path).ok();
-        let text = previous.clone().unwrap_or_else(|| "{\n}\n".into());
-        let missing = missing_entries(&text);
-        if missing.is_empty() {
+        let original = match read_existing(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                skipped.push(e);
+                continue;
+            }
+        };
+        // Marker comments from an older version come out for good: undo
+        // doesn't put them back.
+        let marked = original.as_deref().is_some_and(has_markers);
+        let repaired = original.as_deref().map(strip_markers);
+        let previous = if marked { repaired.clone() } else { original.clone() };
+        let text = repaired.unwrap_or_else(|| "{\n}\n".into());
+        let missing = missing_pairs(&text);
+        let entries: Vec<String> = missing.iter().map(|(k, v)| format!("\"{k}\": {v}")).collect();
+        let Some(written) = jsonc_insert(&text, &entries) else {
+            skipped.push(format!("{} isn't a JSON object; it was left alone.", path.display()));
+            continue;
+        };
+        if original.as_deref() == Some(written.as_str()) {
             continue;
         }
-        let Some(written) = jsonc_insert(&text, &missing) else { continue };
         std::fs::write(&path, &written).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
-        files.push(FileUndo { path: path.to_string_lossy().into(), previous, written });
+        files.push(FileUndo { path: path.to_string_lossy().into(), previous, written, added: missing });
         names.push(name);
     }
     if files.is_empty() {
-        return Err("Every editor already has these settings.".into());
+        return Err(if skipped.is_empty() { "Every editor already has these settings.".into() } else { skipped.join(" ") });
     }
-    Ok((Undo::Editors { files }, format!("Updated settings for {}. Reload their windows.", names.join(", "))))
+    let mut msg = format!("Updated settings for {}. Reload their windows.", names.join(", "));
+    for s in skipped {
+        msg.push(' ');
+        msg.push_str(&s);
+    }
+    Ok((Undo::Editors { files }, msg))
+}
+
+/// The keys an entry added. Entries saved before `added` existed get them
+/// from the marked block in what was written.
+fn added_of(f: &FileUndo) -> Vec<(String, String)> {
+    if !f.added.is_empty() {
+        return f.added.clone();
+    }
+    let Some(b) = f.written.find(BEGIN) else { return vec![] };
+    let block = &f.written[b..f.written[b..].find(END).map(|e| b + e).unwrap_or(f.written.len())];
+    editor_entries().into_iter().filter(|(k, _)| block.contains(&format!("\"{k}\":"))).map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
 /// Put a file back: the old copy if nobody touched it since, otherwise just
-/// take our block out.
+/// take our keys out.
 fn undo_file(f: &FileUndo) -> R<String> {
     let path = Path::new(&f.path);
-    let current = std::fs::read_to_string(path).ok();
+    let current = read_existing(path)?;
     if current.as_deref() == Some(f.written.as_str()) {
         match &f.previous {
             Some(p) => std::fs::write(path, p).map_err(|e| e.to_string())?,
@@ -502,13 +762,29 @@ fn undo_file(f: &FileUndo) -> R<String> {
         return Ok("restored".into());
     }
     let Some(cur) = current else { return Ok("already gone".into()) };
-    match jsonc_remove(&cur) {
-        Some(t) => {
-            std::fs::write(path, t).map_err(|e| e.to_string())?;
-            Ok("removed our keys (the file changed since, so the rest was kept)".into())
-        }
-        None => Ok("our keys were already removed".into()),
+    let changed = "removed our keys (the file changed since, so the rest was kept)";
+    if let Some(t) = jsonc_remove(&cur) {
+        std::fs::write(path, t).map_err(|e| e.to_string())?;
+        return Ok(changed.into());
     }
+    let mut text = cur.clone();
+    let mut kept = vec![];
+    for (k, v) in added_of(f) {
+        match jsonc_remove_key(&text, &k, &v) {
+            Some(t) => text = t,
+            None if jsonc_has_key(&text, &k) => kept.push(k),
+            None => {}
+        }
+    }
+    let kept_note = (!kept.is_empty()).then(|| format!("kept {} (you changed them since)", kept.join(", ")));
+    if text == cur {
+        return Ok(kept_note.unwrap_or_else(|| "our keys were already removed".into()));
+    }
+    std::fs::write(path, &text).map_err(|e| e.to_string())?;
+    Ok(match kept_note {
+        Some(k) => format!("{changed}; {k}"),
+        None => changed.into(),
+    })
 }
 
 // ---------------------------------------------------------------- power plan
@@ -832,7 +1108,7 @@ fn undo_entry(u: &Undo) -> R<String> {
     match u {
         Undo::Wsl { path, previous, written, prev_reclaim, prev_sparse } => {
             let p = Path::new(path);
-            let cur = std::fs::read_to_string(p).ok();
+            let cur = read_existing(p)?;
             if cur.as_deref() == Some(written.as_str()) {
                 match previous {
                     Some(t) => std::fs::write(p, t).map_err(|e| e.to_string())?,
@@ -972,23 +1248,111 @@ mod tests {
         assert!(!jsonc_has_key(src, "files.watcherExclude"), "a commented-out key doesn't count");
         assert!(jsonc_has_key(src, "editor.fontSize"));
         let out = jsonc_insert(src, &missing_entries(src)).unwrap();
-        assert!(out.starts_with("// my settings\n{\n  // dev-cleaner:begin"));
+        assert!(out.starts_with("// my settings\n{\n  \"files.watcherExclude\""));
+        assert!(!out.contains("dev-cleaner"), "no marker comments: strict JSON tools must still read it");
         assert!(out.contains("/* big */") && out.contains("http://x//y"));
         assert!(jsonc_has_key(&out, "files.watcherExclude") && jsonc_has_key(&out, "typescript.tsserver.maxTsServerMemory"));
         assert!(out.contains("\"typescript.tsserver.maxTsServerMemory\": 4096,\n"), "followed by existing keys, so a comma");
-        assert_eq!(jsonc_remove(&out).unwrap(), src);
+        // Undo after the user edited elsewhere takes out exactly our keys.
+        let mut back = out.replace("14", "15");
+        for (k, v) in missing_pairs(src) {
+            back = jsonc_remove_key(&back, &k, &v).unwrap();
+        }
+        assert_eq!(back, src.replace("14", "15"));
+    }
+
+    /// Strict JSON in, strict JSON out: what jq or a script would read.
+    fn strict(text: &str) -> serde_json::Value {
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_else(|e| panic!("not strict JSON ({e}):\n{text}"))
+    }
+
+    #[test]
+    fn jsonc_insert_keeps_strict_json_strict() {
+        let src = "{\n  \"editor.fontSize\": 14,\n  \"[typescript]\": { \"search.exclude\": {} }\n}\n";
+        assert!(!jsonc_has_key(src, "search.exclude"), "a key nested in a language block isn't a top-level setting");
+        let out = jsonc_insert(src, &missing_entries(src)).unwrap();
+        let v = strict(&out);
+        assert_eq!(v["typescript.tsserver.maxTsServerMemory"], 4096);
+        assert_eq!(v["editor.fontSize"], 14);
+        // Tabs, CRLF and a BOM are kept.
+        let win = "\u{feff}{\r\n\t\"a\": 1\r\n}\r\n";
+        let out = jsonc_insert(win, &["\"b\": 2".into()]).unwrap();
+        assert_eq!(out, "\u{feff}{\r\n\t\"b\": 2,\r\n\t\"a\": 1\r\n}\r\n");
+        strict(&out);
+        assert_eq!(jsonc_remove_key(&out, "b", "2").unwrap(), win);
     }
 
     #[test]
     fn jsonc_insert_into_an_empty_object_has_no_trailing_comma() {
-        let out = jsonc_insert("{}", &["\"a\": 1".into(), "\"b\": 2".into()]).unwrap();
-        assert!(out.contains("\"a\": 1,\n  \"b\": 2\n"));
-        assert!(out.ends_with("// dev-cleaner:end\n}"));
-        let back = jsonc_remove(&out).unwrap();
-        assert_eq!(back.replace('\n', ""), "{}");
+        for src in ["{}", "{\n}\n", "{ // nothing yet\n}"] {
+            let out = jsonc_insert(src, &["\"a\": 1".into(), "\"b\": 2".into()]).unwrap();
+            assert!(out.contains("\"a\": 1,\n  \"b\": 2\n"), "{out}");
+            if !src.contains("//") {
+                strict(&out);
+            }
+            // Removing the last key also removes the comma before it.
+            let one = jsonc_remove_key(&out, "b", "2").unwrap();
+            assert!(!one.contains("1,"), "{one}");
+            let back = jsonc_remove_key(&one, "a", "1").unwrap();
+            assert!(!jsonc_has_key(&back, "a"));
+            if !src.contains("//") {
+                strict(&back);
+            }
+        }
+        assert!(jsonc_insert("[1, 2]", &["\"a\": 1".into()]).is_none(), "not an object: left alone");
         // Keys the user already set are left alone.
         let mine = "{ \"search.exclude\": { \"x\": true } }";
         assert!(!missing_entries(mine).iter().any(|e| e.starts_with("\"search.exclude\"")));
+    }
+
+    #[test]
+    fn undo_keeps_a_value_the_user_changed() {
+        let out = jsonc_insert("{\n  \"x\": 1\n}\n", &["\"typescript.tsserver.maxTsServerMemory\": 4096".into()]).unwrap();
+        let edited = out.replace("4096", "8192");
+        assert!(jsonc_remove_key(&edited, "typescript.tsserver.maxTsServerMemory", "4096").is_none());
+        // Whitespace differences don't count as a change.
+        let spaced = "{ \"a\": {\"x\":true,\n \"y\": false} }";
+        assert!(jsonc_remove_key(spaced, "a", "{ \"x\": true, \"y\": false }").is_some());
+    }
+
+    #[test]
+    fn old_marker_comments_are_repaired() {
+        // What 0.7.x wrote, the file from the bug report.
+        let old = "{\n  // dev-cleaner:begin (Dev Cleaner › Responsiveness; undo from its History)\n  \"typescript.tsserver.maxTsServerMemory\": 4096,\n  // dev-cleaner:end\n  \"editor.fontSize\": 14\n}\n";
+        assert!(has_markers(old));
+        let fixed = strip_markers(old);
+        assert_eq!(fixed, "{\n  \"typescript.tsserver.maxTsServerMemory\": 4096,\n  \"editor.fontSize\": 14\n}\n");
+        strict(&fixed);
+        // An old History entry (no `added`) still finds its keys to undo.
+        let f = FileUndo { path: String::new(), previous: None, written: old.into(), added: vec![] };
+        let added = added_of(&f);
+        assert_eq!(added.len(), 1);
+        let back = jsonc_remove_key(&fixed, &added[0].0, &added[0].1).unwrap();
+        assert_eq!(back, "{\n  \"editor.fontSize\": 14\n}\n");
+        // An old journal entry without `added` still loads.
+        let e: FileUndo = serde_json::from_str(r#"{"path":"p","previous":null,"written":"{}"}"#).unwrap();
+        assert!(e.added.is_empty());
+    }
+
+    #[test]
+    fn ini_keeps_bom_and_crlf() {
+        let src = "\u{feff}[wsl2]\r\nmemory=8GB\r\n";
+        assert_eq!(ini_get(src, "wsl2", "memory").as_deref(), Some("8GB"), "the BOM doesn't hide the first section");
+        let out = ini_set(src, "wsl2", &[("swap", Some("0"))]);
+        assert_eq!(out, "\u{feff}[wsl2]\r\nmemory=8GB\r\nswap=0\r\n");
+    }
+
+    #[test]
+    fn unreadable_files_are_not_taken_for_empty() {
+        let dir = std::env::temp_dir().join(format!("dc-tune-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(".wslconfig");
+        // UTF-16LE with BOM, as PowerShell 5's Out-File writes it.
+        let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("[wsl2]\r\n".encode_utf16().flat_map(|u| u.to_le_bytes())).collect();
+        std::fs::write(&p, &utf16).unwrap();
+        assert!(read_existing(&p).is_err());
+        assert_eq!(read_existing(&dir.join("missing")).unwrap(), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

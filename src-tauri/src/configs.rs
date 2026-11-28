@@ -2199,7 +2199,18 @@ fn plan_mcp_json(p: &mut Plan, t: &str, servers: &BTreeMap<String, Value>, overw
 fn plan_mcp_codex(p: &mut Plan, servers: &BTreeMap<String, Value>, overwrite: bool) {
     let path = expand("~/.codex/config.toml", &p.b);
     let disp = p.disp(&path);
-    let text = fs::read_to_string(&path).unwrap_or_default();
+    // An existing file we can't read (not UTF-8, no access) must not be
+    // taken for empty and replaced by just the servers.
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) if !path.exists() => String::new(),
+        Err(e) => {
+            for n in servers.keys() {
+                p.step(n.clone(), disp.clone(), "skip", &format!("Could not read it: {e}"));
+            }
+            return;
+        }
+    };
     let existing: HashSet<String> = text.lines().filter_map(codex_header).collect();
     let mut remove = HashSet::new();
     let mut blocks = vec![];

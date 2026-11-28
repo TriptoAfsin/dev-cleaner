@@ -7,6 +7,12 @@ section matching the tag.
 
 ## [Unreleased]
 
+### Fixed
+- **Responsiveness › Quieter editor file watching** broke `settings.json` for strict JSON tools such as jq: it wrapped its keys in `// dev-cleaner:begin/end` comment lines. The editors accept comments, but scripts and other tools reading the file did not. It now adds plain JSON with no comments and follows the file's indentation and line endings. If an earlier version left the comment lines, the tweak shows as available again, and Apply removes them and keeps your settings. Undo takes out only the keys it added, and leaves any you changed since.
+- Keys inside a language block (`"[typescript]": { … }`) were taken for top-level settings, so the tweak skipped a setting you hadn't actually made.
+- A `.wslconfig`, `settings.json` or Codex `config.toml` that exists but can't be read (UTF-16 from PowerShell 5's `Out-File`, or no access) was treated as empty and overwritten. It is now left alone, with a note saying why.
+- `.wslconfig` edits keep Windows line endings, and a UTF-8 BOM no longer hides the first `[wsl2]` section.
+
 ## [0.7.1] - 2026-11-28
 
 ### Fixed
