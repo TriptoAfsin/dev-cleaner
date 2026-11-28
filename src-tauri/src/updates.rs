@@ -117,11 +117,11 @@ pub fn check(current: &str) -> Result<UpdateInfo, String> {
         _ => format!("https://api.github.com/repos/{REPO}/releases/latest"),
     };
     let fallback_ok = !std::env::var("DEV_CLEANER_UPDATE_URL").is_ok_and(|u| !u.is_empty());
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(8)).build();
-    let resp = match agent.get(&url).set("User-Agent", "dev-cleaner").set("Accept", "application/vnd.github+json").call() {
+    let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))).build());
+    let resp = match agent.get(&url).header("User-Agent", "dev-cleaner").header("Accept", "application/vnd.github+json").call() {
         // The API allows 60 unauthenticated calls an hour per IP, often shared
         // behind NAT. The release page and raw files aren't limited that way.
-        Err(ureq::Error::Status(403 | 429, _)) if fallback_ok => {
+        Err(ureq::Error::StatusCode(403 | 429)) if fallback_ok => {
             return check_without_api(&agent, current)
                 .map_err(|_| "GitHub is rate-limiting update checks. Try again in a while.".to_string());
         }
@@ -129,12 +129,13 @@ pub fn check(current: &str) -> Result<UpdateInfo, String> {
     };
     let body = resp
         .map_err(|e| match e {
-            ureq::Error::Status(403 | 429, _) => "GitHub is rate-limiting update checks. Try again in a while.".to_string(),
-            ureq::Error::Status(404, _) => "No release found on GitHub.".to_string(),
-            ureq::Error::Status(c, _) => format!("GitHub answered with HTTP {c}."),
-            ureq::Error::Transport(_) => "Couldn't reach GitHub. Check your connection.".to_string(),
+            ureq::Error::StatusCode(403 | 429) => "GitHub is rate-limiting update checks. Try again in a while.".to_string(),
+            ureq::Error::StatusCode(404) => "No release found on GitHub.".to_string(),
+            ureq::Error::StatusCode(c) => format!("GitHub answered with HTTP {c}."),
+            _ => "Couldn't reach GitHub. Check your connection.".to_string(),
         })?
-        .into_string()
+        .into_body()
+        .read_to_string()
         .map_err(|_| "GitHub's answer couldn't be read.".to_string())?;
     let v: serde_json::Value = serde_json::from_str(&body).map_err(|_| "GitHub's answer wasn't valid JSON.".to_string())?;
     let tag = field(&v, "tag_name");
@@ -160,17 +161,17 @@ pub fn check(current: &str) -> Result<UpdateInfo, String> {
 fn check_without_api(agent: &ureq::Agent, current: &str) -> Result<UpdateInfo, ()> {
     let resp = agent
         .get(&format!("https://github.com/{REPO}/releases/latest"))
-        .set("User-Agent", "dev-cleaner")
+        .header("User-Agent", "dev-cleaner")
         .call()
         .map_err(|_| ())?;
-    let page = resp.get_url().to_string();
+    let page = ureq::ResponseExt::get_uri(&resp).to_string();
     let tag = page.rsplit_once("/releases/tag/").map(|(_, t)| t.trim_end_matches('/')).filter(|t| !t.is_empty()).ok_or(())?.to_string();
     let changelog = agent
         .get(&format!("https://raw.githubusercontent.com/{REPO}/{tag}/CHANGELOG.md"))
-        .set("User-Agent", "dev-cleaner")
+        .header("User-Agent", "dev-cleaner")
         .call()
         .ok()
-        .and_then(|r| r.into_string().ok())
+        .and_then(|r| r.into_body().read_to_string().ok())
         .unwrap_or_default();
     let (date, notes) = changelog_section(&changelog, tag.trim_start_matches('v'));
     Ok(UpdateInfo {
@@ -196,7 +197,7 @@ fn changelog_section(changelog: &str, version: &str) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{changelog_section, is_newer};
+    use super::{changelog_section, check, check_without_api, is_newer};
 
     #[test]
     fn reads_changelog_section() {
@@ -214,5 +215,19 @@ mod tests {
         assert!(!is_newer("0.1.0", "0.2.0"));
         assert!(!is_newer("1.0.0-beta.1", "1.0.0"));
         assert!(!is_newer("nonsense", "0.1.0"));
+    }
+
+    /// Real HTTPS to GitHub: the API and the no-API fallback (redirect +
+    /// raw CHANGELOG). `cargo test --lib live_update_check -- --ignored`
+    #[test]
+    #[ignore]
+    fn live_update_check() {
+        match check("0.0.1") {
+            Ok(u) => assert!(u.newer && !u.latest.is_empty(), "{} {}", u.latest, u.url),
+            Err(e) => assert!(e.contains("rate-limiting"), "{e}"),
+        }
+        let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(8))).build());
+        let u = check_without_api(&agent, "0.0.1").expect("fallback");
+        assert!(u.url.contains("/releases/tag/v") && !u.notes.is_empty(), "{} {}", u.latest, u.url);
     }
 }

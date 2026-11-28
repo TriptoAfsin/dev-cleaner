@@ -229,14 +229,14 @@ struct Raw {
 mod os {
     use super::Raw;
     use windows_sys::Win32::System::Performance::{
-        PdhAddEnglishCounterW, PdhCollectQueryData, PdhGetFormattedCounterValue, PdhOpenQueryW, PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE,
+        PdhAddEnglishCounterW, PdhCollectQueryData, PdhGetFormattedCounterValue, PdhOpenQueryW, PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
     };
     use windows_sys::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
 
     pub struct Reader {
-        query: isize,
-        pages: isize,
-        pagefile: isize,
+        query: PDH_HQUERY,
+        pages: PDH_HCOUNTER,
+        pagefile: PDH_HCOUNTER,
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -245,29 +245,29 @@ mod os {
 
     impl Reader {
         pub fn new() -> Self {
-            let mut r = Reader { query: 0, pages: 0, pagefile: 0 };
+            let mut r = Reader { query: std::ptr::null_mut(), pages: std::ptr::null_mut(), pagefile: std::ptr::null_mut() };
             // SAFETY: out-pointers to locals; counter paths are NUL-terminated.
             unsafe {
                 if PdhOpenQueryW(std::ptr::null(), 0, &mut r.query) == 0 {
                     let p = wide(r"\Memory\Pages Input/sec");
                     if PdhAddEnglishCounterW(r.query, p.as_ptr(), 0, &mut r.pages) != 0 {
-                        r.pages = 0;
+                        r.pages = std::ptr::null_mut();
                     }
                     let f = wide(r"\Paging File(_Total)\% Usage");
                     if PdhAddEnglishCounterW(r.query, f.as_ptr(), 0, &mut r.pagefile) != 0 {
-                        r.pagefile = 0;
+                        r.pagefile = std::ptr::null_mut();
                     }
                     // Rates need two collections; the first one primes them.
                     PdhCollectQueryData(r.query);
                 } else {
-                    r.query = 0;
+                    r.query = std::ptr::null_mut();
                 }
             }
             r
         }
 
-        fn value(&self, counter: isize) -> Option<f64> {
-            if counter == 0 {
+        fn value(&self, counter: PDH_HCOUNTER) -> Option<f64> {
+            if counter.is_null() {
                 return None;
             }
             // SAFETY: a counter handle from this query and a struct we own.
@@ -282,7 +282,7 @@ mod os {
             let mut pi: PERFORMANCE_INFORMATION = unsafe { std::mem::zeroed() };
             pi.cb = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
             let ok = unsafe { K32GetPerformanceInfo(&mut pi, pi.cb) } != 0;
-            if self.query != 0 {
+            if !self.query.is_null() {
                 // SAFETY: the query handle opened in new().
                 unsafe { PdhCollectQueryData(self.query) };
             }

@@ -1186,7 +1186,7 @@ pub fn import(app: &AppHandle, zip_path: &str, ids: &[String]) -> Res<ImportResu
     let b = Bases::current();
     let mut z = open_zip(zip_path)?;
     let m = read_manifest(&mut z)?;
-    let names: Vec<String> = z.file_names().map(String::from).collect();
+    let names: Vec<String> = z.file_names().map(|n| n.map(|s| s.into_owned())).collect::<Result<_, _>>().map_err(es)?;
     let mut failed = vec![];
     let mut work = vec![];
     for it in m.items.iter().filter(|i| ids.contains(&i.id)) {

@@ -722,12 +722,12 @@ pub struct Fetched {
 }
 
 fn fetch(agent: &ureq::Agent, url: &str) -> Result<String, String> {
-    let r = agent.get(url).set("User-Agent", "dev-cleaner").call().map_err(|e| match e {
-        ureq::Error::Status(c, _) => format!("GitHub answered with HTTP {c}."),
-        ureq::Error::Transport(_) => "Couldn't reach GitHub. Check your connection.".to_string(),
+    let r = agent.get(url).header("User-Agent", "dev-cleaner").call().map_err(|e| match e {
+        ureq::Error::StatusCode(c) => format!("GitHub answered with HTTP {c}."),
+        _ => "Couldn't reach GitHub. Check your connection.".to_string(),
     })?;
     let mut body = String::new();
-    std::io::Read::read_to_string(&mut std::io::Read::take(r.into_reader(), MAX_FILE as u64 + 1), &mut body).map_err(|_| "The download couldn't be read.".to_string())?;
+    std::io::Read::read_to_string(&mut std::io::Read::take(r.into_body().into_reader(), MAX_FILE as u64 + 1), &mut body).map_err(|_| "The download couldn't be read.".to_string())?;
     if body.len() > MAX_FILE {
         return Err("A definitions file is too large.".into());
     }
@@ -745,7 +745,7 @@ pub fn download() -> Result<Fetched, String> {
         _ => REMOTE.to_string(),
     };
     let dir = folder().ok_or("no data folder")?.clone();
-    let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(15)).build();
+    let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(15))).build());
     let index_text = fetch(&agent, &format!("{base}index.json"))?;
     let index: Index = parse("index.json", &index_text)?;
     let have = info();
