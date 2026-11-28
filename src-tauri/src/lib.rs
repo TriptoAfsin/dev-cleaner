@@ -283,7 +283,18 @@ fn platform() -> &'static str {
 /// appears empty or at the wrong size first.
 #[tauri::command]
 fn reveal_window(window: tauri::Window) -> R<bool> {
+    reveal(&window)
+}
+
+static REVEALED: AtomicBool = AtomicBool::new(false);
+
+/// Show the hidden main window once, maximized if it was last time. Safe to
+/// call again: later calls only report the state.
+fn reveal<Rt: tauri::Runtime>(window: &tauri::Window<Rt>) -> R<bool> {
     let maximized = winstate::load(window.app_handle()).is_some_and(|w| w.maximized);
+    if REVEALED.swap(true, Ordering::SeqCst) {
+        return Ok(maximized);
+    }
     if maximized {
         window.maximize().map_err(|e| e.to_string())?;
     }
@@ -291,6 +302,12 @@ fn reveal_window(window: tauri::Window) -> R<bool> {
     let _ = window.set_focus();
     Ok(maximized)
 }
+
+/// The frontend reveals the window after its first paint. If that never
+/// comes (a hidden WKWebView on macOS may not paint or run animation frames,
+/// or the page failed to load), show it anyway rather than leave an app
+/// running with no window.
+const REVEAL_FALLBACK: Duration = Duration::from_secs(3);
 
 #[tauri::command]
 fn settle_window(window: tauri::Window) {
@@ -334,9 +351,21 @@ pub fn run() {
             if let Some(dir) = util::portable_dir() {
                 window = window.data_directory(dir.join("webview"));
             }
-            window.build()?;
+            let window = window.build()?;
             // Put it back where it was before anyone can see it.
             winstate::restore(app.handle());
+            {
+                let window = window.as_ref().window();
+                std::thread::spawn(move || {
+                    std::thread::sleep(REVEAL_FALLBACK);
+                    if !REVEALED.load(Ordering::SeqCst) {
+                        let w = window.clone();
+                        let _ = window.run_on_main_thread(move || {
+                            let _ = reveal(&w);
+                        });
+                    }
+                });
+            }
             pressure::start(app.handle());
             Ok(())
         })

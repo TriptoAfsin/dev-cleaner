@@ -38,15 +38,20 @@ async function boot() {
 
   // Placed where it was last time while hidden; show it once React has
   // painted, then correct the size the frame arithmetic got wrong.
+  // macOS WKWebView does not run animation frames while the window is
+  // hidden, so a timer backs up the two frames. Whichever comes first wins.
   if (api.inTauri) {
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        void api
-          .revealWindow()
-          .then(() => setTimeout(() => void api.settleWindow(), 60))
-          .catch(() => {})
-      }),
-    )
+    let done = false
+    const reveal = () => {
+      if (done) return
+      done = true
+      void api
+        .revealWindow()
+        .then(() => setTimeout(() => void api.settleWindow(), 60))
+        .catch(() => {})
+    }
+    requestAnimationFrame(() => requestAnimationFrame(reveal))
+    setTimeout(reveal, 150)
   }
 }
 
