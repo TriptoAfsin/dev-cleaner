@@ -7,6 +7,11 @@ section matching the tag.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-11-28
+
+### Fixed
+- macOS: the app started but its window never appeared. The window is created hidden and shown after the first paint, which a hidden macOS web view never reaches. It now shows on a timer as well, and the app shows it itself if the page hasn't after 3 seconds.
+
 ## [0.7.0] - 2026-11-12
 
 ### Added
