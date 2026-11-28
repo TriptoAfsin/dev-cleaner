@@ -7,6 +7,8 @@ section matching the tag.
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-11-28
+
 ### Changed
 - Scoop gets new versions within minutes of a release instead of waiting for the bucket's hourly check, which GitHub often delays for hours (0.7.1 never reached Scoop).
 - Updated the toolchain and libraries: Vite 8 (the front end now builds in a quarter of a second), lucide-react 1, marked 18, motion 14, Tauri 2.12.7, ureq 3, zip 9, windows-sys 0.61, dirs 7, base64 0.23 and starship-battery 0.12. Nothing should look or behave differently.
