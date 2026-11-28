@@ -416,27 +416,6 @@ fn battery() -> Option<Battery> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_the_windows_probe() {
-        let p = parse_probe(r#"{"mc":5287034880,"vm":0,"pp":"High performance","refs":0,"pf":[{"path":"C:\\pagefile.sys","size":43627,"used":120}],"gpu":["AMD Radeon(TM) Graphics","NVIDIA GeForce RTX 5070"]}"#);
-        assert_eq!(p.compressed, Some(5_287_034_880));
-        assert_eq!(p.vm_memory, None);
-        assert_eq!(p.power_plan.as_deref(), Some("High performance"));
-        assert_eq!(p.dev_drive, Some(false));
-        assert_eq!(p.page_files[0].size, 43627 * 1024 * 1024);
-        assert_eq!(p.gpus.len(), 2);
-    }
-
-    #[test]
-    fn a_failed_probe_is_empty_not_a_panic() {
-        assert!(parse_probe("not json").compressed.is_none());
-    }
-}
-
 /// A REG_DWORD that is 1 or 0. Not elevated; these keys are world-readable.
 fn reg_flag(key: &str, value: &str) -> Option<bool> {
     if !cfg!(windows) {
@@ -460,3 +439,23 @@ pub fn is_admin() -> bool {
     std::env::var("USER").is_ok_and(|u| u == "root")
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_windows_probe() {
+        let p = parse_probe(r#"{"mc":5287034880,"vm":0,"pp":"High performance","refs":0,"pf":[{"path":"C:\\pagefile.sys","size":43627,"used":120}],"gpu":["AMD Radeon(TM) Graphics","NVIDIA GeForce RTX 5070"]}"#);
+        assert_eq!(p.compressed, Some(5_287_034_880));
+        assert_eq!(p.vm_memory, None);
+        assert_eq!(p.power_plan.as_deref(), Some("High performance"));
+        assert_eq!(p.dev_drive, Some(false));
+        assert_eq!(p.page_files[0].size, 43627 * 1024 * 1024);
+        assert_eq!(p.gpus.len(), 2);
+    }
+
+    #[test]
+    fn a_failed_probe_is_empty_not_a_panic() {
+        assert!(parse_probe("not json").compressed.is_none());
+    }
+}

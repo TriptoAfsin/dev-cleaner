@@ -119,6 +119,7 @@ pub enum HowDef {
 /// A path: a template, an expander, or a per-OS choice of either.
 #[derive(Deserialize)]
 #[serde(untagged)]
+#[allow(clippy::large_enum_variant)] // parsed once from definitions; boxing buys nothing
 pub enum PathEntry {
     Template(String),
     Expand(Expand),

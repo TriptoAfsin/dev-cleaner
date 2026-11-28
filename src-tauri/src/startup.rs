@@ -16,6 +16,7 @@ use crate::util;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+#[cfg(any(windows, target_os = "macos"))]
 use std::time::Duration;
 
 #[derive(Serialize, Clone)]

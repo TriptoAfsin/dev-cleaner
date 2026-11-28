@@ -286,7 +286,7 @@ fn old_entries(dir: &std::path::Path, keep: usize, except: &[String], prefix: &[
             continue;
         }
         let name = e.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') || except.iter().any(|x| *x == name) || (!prefix.is_empty() && !prefix.iter().any(|p| name.starts_with(p.as_str()))) {
+        if name.starts_with('.') || except.contains(&name) || (!prefix.is_empty() && !prefix.iter().any(|p| name.starts_with(p.as_str()))) {
             continue;
         }
         entries.push((meta.modified().ok(), e.path()));
@@ -300,13 +300,13 @@ fn old_entries(dir: &std::path::Path, keep: usize, except: &[String], prefix: &[
         v.sort_by(|a, b| b.1.cmp(&a.1));
         entries = v.into_iter().map(|(e, _)| e).collect();
     } else {
-        entries.sort_by(|a, b| b.0.cmp(&a.0));
+        entries.sort_by_key(|e| std::cmp::Reverse(e.0));
     }
     entries
         .into_iter()
         .skip(keep)
         .map(|(_, p)| p)
-        .filter(|p| std::fs::canonicalize(p).map_or(true, |c| !live.iter().any(|l| *l == c)))
+        .filter(|p| std::fs::canonicalize(p).map_or(true, |c| !live.contains(&c)))
         .collect()
 }
 
