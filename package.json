@@ -2,7 +2,7 @@
   "name": "dev-cleaner",
   "private": true,
   "license": "MIT",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "type": "module",
   "description": "Reclaim disk and memory from developer caches, processes and ports. Rust core, React shell.",
   "scripts": {
