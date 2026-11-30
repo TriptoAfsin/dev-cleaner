@@ -2,7 +2,7 @@ import { useMemo, useState } from "react"
 import { MemoryStick, RefreshCw, Trash2 } from "lucide-react"
 import { api } from "@/lib/api"
 import { bytes } from "@/lib/format"
-import { usePoll, useStore } from "@/lib/store"
+import { usePoll, useStore, useLive } from "@/lib/store"
 import { AnimatedNumber, Button, Card, Gauge, PageHeader, Skeleton, Tooltip } from "@/components/ui"
 import { CacheRow, TopCpu, useKill } from "@/components/shared"
 import type { Page } from "@/components/Shell"
@@ -14,7 +14,8 @@ import type { SystemInfo } from "@/lib/api"
 import { CleanDialog, preselect } from "./Disk"
 
 export function Overview({ go }: { go: (p: Page) => void }) {
-  const { stats, caches, scanning, scan, lastScan, platform } = useStore()
+  const { caches, scanning, scan, lastScan, platform } = useStore()
+  const { stats } = useLive()
   const procs = usePoll(api.listProcesses, 2500)
   const sys = usePoll(api.systemInfo, 120_000)
   const kill = useKill(procs.refresh)

@@ -3,7 +3,7 @@ import { useMemo, useState, type ReactNode } from "react"
 import { ArrowRight, MemoryStick, X } from "lucide-react"
 import { api, type FreeResult, type ProcGroup } from "@/lib/api"
 import { bytes, cn } from "@/lib/format"
-import { usePoll, useStore } from "@/lib/store"
+import { usePoll, useStore, useLive } from "@/lib/store"
 import { LEVEL_COLOR, LEVEL_TEXT, pressureApi, type Grower, type PressureSample } from "@/lib/pressure"
 import { Button, Card, Dialog, InfoTip, PageHeader, Skeleton, Tooltip, VerdictPill } from "@/components/ui"
 import { ProcIcon, useKill } from "@/components/shared"
@@ -96,7 +96,8 @@ const go = (page: string) => window.dispatchEvent(new CustomEvent("dc-go", { det
 const GB = 1024 ** 3
 
 export function Memory() {
-  const { stats, platform, toast } = useStore()
+  const { platform, toast } = useStore()
+  const { stats } = useLive()
   const [range, setRangeState] = useState<Range>(lastRange)
   const setRange = (r: Range) => {
     lastRange = r

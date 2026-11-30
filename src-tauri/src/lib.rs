@@ -34,8 +34,9 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 #[tauri::command]
-fn live_stats(m: State<Arc<Monitor>>) -> monitor::LiveStats {
-    monitor::live(&m)
+async fn live_stats(m: State<'_, Arc<Monitor>>) -> R<monitor::LiveStats> {
+    let m = Arc::clone(&m);
+    blocking(move || monitor::live(&m)).await
 }
 
 #[tauri::command]
@@ -68,13 +69,21 @@ fn proc_memory(m: &Monitor, pid: u32) -> Option<u64> {
 #[tauri::command]
 async fn list_services(m: State<'_, Arc<Monitor>>) -> R<Vec<services::Service>> {
     let m = Arc::clone(&m);
-    blocking(move || services::list(|p| proc_memory(&m, p))).await
+    blocking(move || {
+        m.refresh_process_memory();
+        services::list(|p| proc_memory(&m, p))
+    })
+    .await
 }
 
 #[tauri::command]
 async fn service_action(m: State<'_, Arc<Monitor>>, name: String, action: String) -> R<services::Service> {
     let m = Arc::clone(&m);
-    blocking(move || services::act(&name, &action, |p| proc_memory(&m, p))).await?
+    blocking(move || {
+        m.refresh_process_memory();
+        services::act(&name, &action, |p| proc_memory(&m, p))
+    })
+    .await?
 }
 
 #[tauri::command]

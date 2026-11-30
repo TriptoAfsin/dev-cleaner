@@ -5,7 +5,7 @@ import { api, type SystemInfo, type Tool } from "@/lib/api"
 import { bytes, cn, duration } from "@/lib/format"
 import { BrandIcon } from "@/lib/brands"
 import { insights } from "@/lib/insights"
-import { usePoll, useStore } from "@/lib/store"
+import { usePoll, useStore, useLive } from "@/lib/store"
 import { Badge, Bar, Button, Card, IconButton, InfoTip, PageHeader, Skeleton } from "@/components/ui"
 import { InsightsCard } from "@/components/Insights"
 import { SnapshotButton } from "@/components/Share"
@@ -39,7 +39,8 @@ let last: SystemInfo | null = null
 export function SystemPage({ go }: { go: (p: Page) => void }) {
   const info = usePoll(api.systemInfo, 60_000)
   const procs = usePoll(api.listProcesses, 5000)
-  const { toast, stats, caches } = useStore()
+  const { toast, caches } = useStore()
+  const { stats } = useLive()
   const [s, setS] = useState<SystemInfo | null>(last)
   useEffect(() => {
     if (info.data) setS((last = info.data))

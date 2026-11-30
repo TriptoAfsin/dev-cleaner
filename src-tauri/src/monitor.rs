@@ -4,14 +4,36 @@
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::{Disks, Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
+/// How long a free-space reading of the system disk is reused.
+const DISK_TTL: Duration = Duration::from_secs(10);
+/// Callers this close together share one process snapshot: a refresh walks
+/// every process, and CPU figures need some time between reads anyway.
+const PROCS_TTL: Duration = Duration::from_millis(1000);
+/// The compressed-store reader starts PowerShell (close to a second of CPU),
+/// so it runs often only while someone is looking at live figures.
+const COMPRESSED_WATCHED: u64 = 30;
+const COMPRESSED_IDLE: u64 = 300;
+/// Live figures polled within this many seconds count as being watched.
+const WATCHED_FOR: u64 = 20;
 
 pub struct Monitor {
     pub sys: Mutex<System>,
     /// Compressed-store size, read off-thread: it needs PowerShell, which is
     /// too slow for every live tick. 0 means unknown.
-    pub compressed: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub compressed: Arc<AtomicU64>,
+    /// Unix seconds of the last live-stats request.
+    last_live: Arc<AtomicU64>,
+    disk: Mutex<Option<(Instant, Option<DiskStat>)>>,
+    procs: Mutex<Option<(Instant, Vec<ProcGroup>)>>,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 impl Monitor {
@@ -20,17 +42,49 @@ impl Monitor {
         sys.refresh_cpu_usage();
         sys.refresh_memory();
         sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind());
-        let compressed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let compressed = Arc::new(AtomicU64::new(0));
+        let last_live = Arc::new(AtomicU64::new(unix_now()));
         if cfg!(windows) {
-            let c = std::sync::Arc::clone(&compressed);
-            std::thread::spawn(move || loop {
-                if let Some(n) = crate::sysinfo_dev::compressed_now() {
-                    c.store(n, std::sync::atomic::Ordering::Relaxed);
+            let c = Arc::clone(&compressed);
+            let seen = Arc::clone(&last_live);
+            std::thread::spawn(move || {
+                let mut last_read: Option<u64> = None;
+                loop {
+                    let now = unix_now();
+                    let watched = now.saturating_sub(seen.load(Ordering::Relaxed)) < WATCHED_FOR;
+                    let every = if watched { COMPRESSED_WATCHED } else { COMPRESSED_IDLE };
+                    if last_read.is_none_or(|t| now.saturating_sub(t) >= every) {
+                        if let Some(n) = crate::sysinfo_dev::compressed_now() {
+                            c.store(n, Ordering::Relaxed);
+                        }
+                        last_read = Some(unix_now());
+                    }
+                    std::thread::sleep(Duration::from_secs(5));
                 }
-                std::thread::sleep(std::time::Duration::from_secs(15));
             });
         }
-        Self { sys: Mutex::new(sys), compressed }
+        Self { sys: Mutex::new(sys), compressed, last_live, disk: Mutex::new(None), procs: Mutex::new(None) }
+    }
+
+    /// Fresh per-process memory, for callers that look up single PIDs
+    /// (services). The live tick no longer refreshes it.
+    pub fn refresh_process_memory(&self) {
+        if let Ok(mut sys) = self.sys.lock() {
+            sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_memory());
+        }
+    }
+
+    /// The system disk, re-read at most every DISK_TTL.
+    fn cached_disk(&self) -> Option<DiskStat> {
+        let mut slot = self.disk.lock().unwrap();
+        if let Some((at, d)) = slot.as_ref() {
+            if at.elapsed() < DISK_TTL {
+                return d.clone();
+            }
+        }
+        let d = system_disk();
+        *slot = Some((Instant::now(), d.clone()));
+        d
     }
 }
 
@@ -64,11 +118,15 @@ pub struct LiveStats {
 }
 
 pub fn live(m: &Monitor) -> LiveStats {
+    m.last_live.store(unix_now(), Ordering::Relaxed);
+    let disk = m.cached_disk();
     let mut sys = m.sys.lock().unwrap();
     sys.refresh_cpu_usage();
     sys.refresh_memory();
-    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind());
-    let compressed = Some(m.compressed.load(std::sync::atomic::Ordering::Relaxed)).filter(|n| *n > 0);
+    // Only the count is needed here. Refreshing nothing per process skips the
+    // per-process handle work and leaves the CPU baseline for the process list.
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let compressed = Some(m.compressed.load(Ordering::Relaxed)).filter(|n| *n > 0);
     LiveStats {
         cpu: sys.global_cpu_usage(),
         cores: sys.cpus().iter().map(|c| c.cpu_usage()).collect(),
@@ -78,7 +136,7 @@ pub fn live(m: &Monitor) -> LiveStats {
         swap_total: sys.total_swap(),
         swap_used: sys.used_swap(),
         compressed,
-        disk: system_disk(),
+        disk,
         process_count: sys.processes().len(),
         uptime: System::uptime(),
     }
@@ -165,9 +223,18 @@ fn host_processes() -> Vec<ProcGroup> {
 }
 
 pub fn processes(m: &Monitor) -> Vec<ProcGroup> {
-    if crate::util::in_flatpak() {
-        return host_processes();
+    let mut cache = m.procs.lock().unwrap();
+    if let Some((at, list)) = cache.as_ref() {
+        if at.elapsed() < PROCS_TTL {
+            return list.clone();
+        }
     }
+    let list = if crate::util::in_flatpak() { host_processes() } else { read_processes(m) };
+    *cache = Some((Instant::now(), list.clone()));
+    list
+}
+
+fn read_processes(m: &Monitor) -> Vec<ProcGroup> {
     let mut sys = m.sys.lock().unwrap();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind());
     let ncpu = sys.cpus().len().max(1) as f32;
@@ -259,6 +326,13 @@ fn host_kill(pids: &[u32]) -> KillResult {
 }
 
 pub fn kill(m: &Monitor, pids: &[u32]) -> KillResult {
+    let res = kill_now(m, pids);
+    // The next list must show what was ended, not a snapshot from before.
+    *m.procs.lock().unwrap() = None;
+    res
+}
+
+fn kill_now(m: &Monitor, pids: &[u32]) -> KillResult {
     if crate::util::in_flatpak() {
         return host_kill(pids);
     }
@@ -302,7 +376,7 @@ pub fn free_memory(m: &Monitor) -> FreeResult {
         sys.used_memory()
     };
     let (trimmed, note) = trim();
-    std::thread::sleep(std::time::Duration::from_millis(600));
+    std::thread::sleep(Duration::from_millis(600));
     let after = {
         let mut sys = m.sys.lock().unwrap();
         sys.refresh_memory();

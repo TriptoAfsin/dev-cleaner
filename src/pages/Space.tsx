@@ -5,7 +5,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener"
 import type { Page } from "@/components/Shell"
 import { api, on, type Drive } from "@/lib/api"
 import { bytes, cn, took } from "@/lib/format"
-import { useStore } from "@/lib/store"
+import { useStore, useLive } from "@/lib/store"
 import { Button, Card, Dialog, IconButton, PageHeader, Skeleton } from "@/components/ui"
 import { Ring, SPACE_TOKENS, Treemap } from "@/components/space/Treemap"
 import {
@@ -54,7 +54,8 @@ function findIn(n: SpaceNode | null, path: string | null): SpaceNode | null {
 
 /** Space: where a drive's space went. Read-only; every finding links to the page that cleans it. */
 export function Space({ go }: { go: (p: Page) => void }) {
-  const { toast, setActivity, platform, stats } = useStore()
+  const { toast, setActivity, platform } = useStore()
+  const { stats } = useLive()
   const [summary, setSummary] = useState<SpaceSummary | null>(null)
   const [loaded, setLoaded] = useState(!api.inTauri)
   const [scanning, setScanning] = useState<string | null>(null)

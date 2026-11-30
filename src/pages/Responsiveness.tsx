@@ -4,7 +4,7 @@ import { Activity, Ban, Check, ChevronDown, Gauge, Power, RefreshCw, RotateCcw, 
 import type { Page } from "@/components/Shell"
 import { api } from "@/lib/api"
 import { ago, cn, duration } from "@/lib/format"
-import { useStore } from "@/lib/store"
+import { useStore, useLive } from "@/lib/store"
 import { tuneApi, type JournalEntry, type PressureHistory, type TuneItem, type TuneOverview } from "@/lib/tune"
 import { Button, Empty, PageHeader, Skeleton, Switch } from "@/components/ui"
 import { ImpactMeter, Num, Panel, Tabs } from "@/components/tune/parts"
@@ -23,7 +23,8 @@ const SKIPPED: { t: string; why: string }[] = [
 
 /** Responsiveness: measured, reversible settings for a dev machine under load. */
 export function Responsiveness({ go }: { go: (p: Page) => void }) {
-  const { stats, toast, setActivity } = useStore()
+  const { toast, setActivity } = useStore()
+  const { stats } = useLive()
   const [tab, setTabState] = useState<Tab>(lastTab)
   const setTab = (t: Tab) => {
     lastTab = t

@@ -15,10 +15,13 @@ export type Report = {
   at: number
 }
 
-type Ctx = {
+type Live = {
   stats: LiveStats | null
   cpuHistory: number[]
   memHistory: number[]
+}
+
+type Ctx = {
   caches: CacheItem[]
   scanning: boolean
   scanTotal: number
@@ -42,12 +45,48 @@ type Ctx = {
 }
 
 const StoreCtx = createContext<Ctx | null>(null)
+const LiveCtx = createContext<Live | null>(null)
 const HISTORY = 60
 
+/** Live machine figures, kept in their own context: they change every tick,
+    and only the few components that show them should re-render. */
+function LiveProvider({ children }: { children: ReactNode }) {
+  const [live, setLive] = useState<Live>({ stats: null, cpuHistory: [], memHistory: [] })
+
+  // Live stats every 1.5 s, paused while the window is hidden.
+  useEffect(() => {
+    if (!api.inTauri) return
+    let alive = true
+    let busy = false
+    const tick = async () => {
+      if (document.hidden || busy) return
+      busy = true
+      try {
+        const s = await api.liveStats()
+        if (!alive) return
+        setLive((l) => ({
+          stats: s,
+          cpuHistory: [...l.cpuHistory, s.cpu].slice(-HISTORY),
+          memHistory: [...l.memHistory, (s.memUsed / s.memTotal) * 100].slice(-HISTORY),
+        }))
+      } catch {
+        /* next tick retries */
+      } finally {
+        busy = false
+      }
+    }
+    void tick()
+    const t = setInterval(tick, 1500)
+    return () => {
+      alive = false
+      clearInterval(t)
+    }
+  }, [])
+
+  return <LiveCtx.Provider value={live}>{children}</LiveCtx.Provider>
+}
+
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [stats, setStats] = useState<LiveStats | null>(null)
-  const [cpuHistory, setCpu] = useState<number[]>([])
-  const [memHistory, setMem] = useState<number[]>([])
   const [caches, setCaches] = useState<CacheItem[]>([])
   const [scanning, setScanning] = useState(false)
   const [scanTotal, setScanTotal] = useState(0)
@@ -64,30 +103,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const openReport = useCallback((r: Report) => setReport(r), [])
   const closeReport = useCallback(() => setReport(null), [])
 
-  // Live stats every 1.5 s, paused while the window is hidden.
   useEffect(() => {
     if (!api.inTauri) return
-    let alive = true
-    const tick = async () => {
-      if (document.hidden) return
-      try {
-        const s = await api.liveStats()
-        if (!alive) return
-        setStats(s)
-        setCpu((h) => [...h, s.cpu].slice(-HISTORY))
-        setMem((h) => [...h, (s.memUsed / s.memTotal) * 100].slice(-HISTORY))
-      } catch {
-        /* next tick retries */
-      }
-    }
-    void tick()
-    const t = setInterval(tick, 1500)
     void api.isAdmin().then(setAdmin).catch(() => {})
     void api.platform().then(setPlatform).catch(() => {})
-    return () => {
-      alive = false
-      clearInterval(t)
-    }
   }, [])
 
   const toast = useCallback((t: Omit<Toast, "id">) => {
@@ -183,9 +202,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   return (
     <StoreCtx.Provider
       value={{
-        stats,
-        cpuHistory,
-        memHistory,
         caches,
         scanning,
         scanTotal,
@@ -208,7 +224,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         closeReport,
       }}
     >
-      {children}
+      <LiveProvider>{children}</LiveProvider>
     </StoreCtx.Provider>
   )
 }
@@ -219,10 +235,19 @@ export function useStore() {
   return c
 }
 
-/** Poll a loader while mounted and visible. */
+/** CPU, memory and disk right now, with a short history. */
+export function useLive() {
+  const c = useContext(LiveCtx)
+  if (!c) throw new Error("useLive outside provider")
+  return c
+}
+
+/** Poll a loader while mounted and visible. A tick is skipped while the
+    previous load is still running, so slow loads never pile up. */
 export function usePoll<T>(load: () => Promise<T>, ms: number, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const busy = useRef(false)
   const refresh = useCallback(async () => {
     try {
       setData(await load())
@@ -234,8 +259,17 @@ export function usePoll<T>(load: () => Promise<T>, ms: number, deps: unknown[] =
   }, deps)
   useEffect(() => {
     if (!api.inTauri) return
-    void refresh()
-    const t = setInterval(() => !document.hidden && void refresh(), ms)
+    const poll = async () => {
+      if (busy.current) return
+      busy.current = true
+      try {
+        await refresh()
+      } finally {
+        busy.current = false
+      }
+    }
+    void poll()
+    const t = setInterval(() => !document.hidden && void poll(), ms)
     return () => clearInterval(t)
   }, [refresh, ms])
   return { data, error, refresh }

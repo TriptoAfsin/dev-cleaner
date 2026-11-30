@@ -3,7 +3,7 @@ import { useMemo, useState } from "react"
 import { X } from "lucide-react"
 import { api, type ProcGroup, type Verdict } from "@/lib/api"
 import { bytes, cn } from "@/lib/format"
-import { usePoll, useStore } from "@/lib/store"
+import { usePoll, useLive } from "@/lib/store"
 import { Button, Card, PageHeader, Skeleton, Sparkline, VerdictPill, SearchField } from "@/components/ui"
 import { ProcIcon, TopCpu, useKill } from "@/components/shared"
 import { Segmented } from "@/components/memory/charts"
@@ -55,7 +55,7 @@ export function Processes() {
 }
 
 function AllApps({ tabs }: { tabs: React.ReactNode }) {
-  const { stats, cpuHistory } = useStore()
+  const { stats, cpuHistory } = useLive()
   const procs = usePoll(api.listProcesses, 2000)
   const kill = useKill(procs.refresh)
   const [q, setQ] = useState("")

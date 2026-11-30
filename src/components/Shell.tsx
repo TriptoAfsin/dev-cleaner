@@ -2,7 +2,7 @@ import { motion } from "motion/react"
 import { Activity, ArchiveRestore, LayoutDashboard, Zap, BrainCircuit, ChevronDown, Trash2, Cable, FolderSearch, Gauge as GaugeIcon, HardDrive, MemoryStick, Monitor, Rocket, ServerCog, Settings } from "lucide-react"
 import { bytes, cn } from "@/lib/format"
 import { sectionOf } from "@/lib/sections"
-import { useStore } from "@/lib/store"
+import { useStore, useLive } from "@/lib/store"
 import { PrivilegeStatus } from "./Privileges"
 import { useEffect, useState, type ReactNode } from "react"
 
@@ -68,7 +68,8 @@ function useFolded() {
 }
 
 export function Sidebar({ page, go }: { page: Page; go: (p: Page) => void }) {
-  const { caches, scanning, stats } = useStore()
+  const { caches, scanning } = useStore()
+  const { stats } = useLive()
   const [folded, setFold] = useFolded()
   // Opening a page inside a folded section (shortcut, link, insight) unfolds it.
   useEffect(() => {
@@ -140,7 +141,8 @@ export function Sidebar({ page, go }: { page: Page; go: (p: Page) => void }) {
 }
 
 export function StatusBar() {
-  const { activity, stats, portsInUse } = useStore()
+  const { activity, portsInUse } = useStore()
+  const { stats } = useLive()
   const color = { idle: "text-accent", busy: "text-accent", ok: "text-ok", error: "text-danger" }[activity.kind]
   return (
     <footer data-testid="statusbar" className="mono flex h-7 shrink-0 items-center gap-4 overflow-hidden whitespace-nowrap border-t border-border bg-surface-2 px-3.5 text-[11.5px] text-muted">

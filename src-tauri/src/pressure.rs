@@ -545,6 +545,14 @@ fn run(file: Option<PathBuf>, monitor: Option<Arc<Monitor>>) {
             last_groups = t;
             let snap = group_snapshot(&mut procs);
             if let Ok(mut s) = state().lock() {
+                // Only the latest snapshot's PIDs are ever read; older ones
+                // keep just the memory figure for the growth series.
+                if let Some((_, prev)) = s.groups.back_mut() {
+                    for g in prev.values_mut() {
+                        g.pids = Vec::new();
+                    }
+                    prev.shrink_to_fit();
+                }
                 s.groups.push_back((t, snap));
                 while s.groups.front().is_some_and(|(at, _)| at + GROWTH_SECS < t) {
                     s.groups.pop_front();

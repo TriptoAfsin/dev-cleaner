@@ -7,6 +7,13 @@ section matching the tag.
 
 ## [Unreleased]
 
+### Changed
+- Dev Cleaner itself uses far less CPU while open: about 9% of one core instead of 36% with the window showing, and 8% instead of 46% when minimized (measured over a minute on a Windows machine with 500 processes). Memory use is unchanged.
+- The CPU, memory and disk figures no longer redraw the whole window every second and a half; only the parts that show them update.
+- The live figures are read off the window's thread, so the window no longer stalls briefly on each update, and they no longer refresh every process just to count them.
+- Windows: the compressed-memory figure starts PowerShell every 30 seconds while you're looking at the app and every 5 minutes otherwise, instead of every 15 seconds all the time.
+- Pages that check the process list share one reading instead of each taking their own, and a slow reading is no longer started again before the last one finishes.
+
 ## [0.7.3] - 2026-11-28
 
 ### Changed
