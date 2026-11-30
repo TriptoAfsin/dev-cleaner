@@ -7,6 +7,8 @@ section matching the tag.
 
 ## [Unreleased]
 
+## [0.7.5] - 2026-11-30
+
 ### Changed
 - **Projects** lists the folders and drives it scans in a Places column. Adding a folder or a drive no longer starts a scan; the button says how many places it will scan, and a new place says "Not scanned yet" until it has been.
 - Each place shows what was found there, and clicking it narrows the list to that place, with a button to scan just that place. Everywhere shows them all.
