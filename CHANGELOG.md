@@ -7,6 +7,8 @@ section matching the tag.
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-11-30
+
 ### Changed
 - Dev Cleaner itself uses far less CPU while open: about 9% of one core instead of 36% with the window showing, and 8% instead of 46% when minimized (measured over a minute on a Windows machine with 500 processes). Memory use is unchanged.
 - The CPU, memory and disk figures no longer redraw the whole window every second and a half; only the parts that show them update.
