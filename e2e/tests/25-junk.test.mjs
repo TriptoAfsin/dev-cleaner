@@ -22,6 +22,9 @@ before(async () => {
   write(f("local", "Microsoft", "Windows", "INetCache", "IE", "a.dat"), 40_000)
   write(f("local", "Microsoft", "Windows", "Explorer", "thumbcache_256.db"), 50_000)
   write(f("local", "Microsoft", "Windows", "Explorer", "ExplorerStartupLog.etl"), 1_000) // not a cache
+  // These files land after launch, so the app's start-up scan may already have
+  // measured the junk folders as empty. Reloading runs a fresh scan that sees them.
+  await ctx.reload()
 })
 after(async () => ctx?.stop())
 
