@@ -10,6 +10,8 @@ export type Settings = {
   extraPorts: number[]
   /** Folders (or whole drives) the Projects page scans. */
   projectRoots: string[]
+  /** Places kept in the list but skipped when scanning. */
+  projectRootsOff: string[]
   projectDepth: number
   /** Drives to include in cleanups; null means every fixed drive. */
   drives: string[] | null
@@ -36,6 +38,7 @@ const DEFAULTS: Settings = {
   reduceMotion: false,
   extraPorts: [],
   projectRoots: [],
+  projectRootsOff: [],
   projectDepth: 7,
   drives: null,
   modelDrives: true,

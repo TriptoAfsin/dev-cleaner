@@ -7,6 +7,13 @@ section matching the tag.
 
 ## [Unreleased]
 
+### Changed
+- **Projects** lists the folders and drives it scans in a Places column. Adding a folder or a drive no longer starts a scan; the button says how many places it will scan, and a new place says "Not scanned yet" until it has been.
+- Each place shows what was found there, and clicking it narrows the list to that place, with a button to scan just that place. Everywhere shows them all.
+- A place can be unticked to skip it without removing it from the list.
+- Add a whole drive opens a list of this machine's drives with their free space, so you pick one drive. It used to add every drive chosen in Settings at once.
+- A folder inside another listed place says it is covered by that place, and is no longer walked twice.
+
 ## [0.7.4] - 2026-11-30
 
 ### Changed

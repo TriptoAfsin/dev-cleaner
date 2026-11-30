@@ -2,21 +2,35 @@ import { useMemo, useRef, useState } from "react"
 import { open as openDialog } from "@tauri-apps/plugin-dialog"
 import { revealItemInDir } from "@tauri-apps/plugin-opener"
 import { AnimatePresence, motion } from "motion/react"
-import { FolderOpen, FolderSearch, HardDrive, Search, Square, Trash2, X } from "lucide-react"
+import { FolderOpen, FolderSearch, Search, Square, Trash2 } from "lucide-react"
 import { api, on, type Artifact, type DeleteEvent } from "@/lib/api"
 import { ago, bytes, cn } from "@/lib/format"
 import { BrandIcon } from "@/lib/brands"
 import { useDrives, useSettings } from "@/lib/settings"
 import { useStore } from "@/lib/store"
 import { SnapshotButton } from "@/components/Share"
-import { AnimatedNumber, Button, Card, Checkbox, DeleteProgress, Dialog, Empty, IconButton, InfoTip, PageHeader, ProgressBar, Tooltip } from "@/components/ui"
+import { Places, type Place } from "@/components/projects/Places"
+import { AnimatedNumber, Button, Card, Checkbox, DeleteProgress, Dialog, Empty, IconButton, InfoTip, PageHeader, ProgressBar } from "@/components/ui"
 
 type Sort = "size" | "age"
 const DAY = 86400
 
+/** Folder paths compared the way the OS does: no trailing separator, and
+    case-insensitive on Windows and macOS. */
+const norm = (p: string, platform: string) => {
+  const s = p.replace(/[\\/]+$/, "")
+  return platform === "linux" ? s : s.toLowerCase()
+}
+/** `child` is `parent` or somewhere inside it. */
+const inside = (child: string, parent: string, platform: string) => {
+  const c = norm(child, platform)
+  const p = norm(parent, platform)
+  return c === p || c.startsWith(p + "\\") || c.startsWith(p + "/")
+}
+
 export function Projects() {
   const { settings, set } = useSettings()
-  const { toast, setActivity, openReport } = useStore()
+  const { toast, setActivity, openReport, platform } = useStore()
   const [items, setItems] = useState<Artifact[]>([])
   const [scanning, setScanning] = useState(false)
   const [walking, setWalking] = useState("")
@@ -29,35 +43,58 @@ export function Projects() {
   // as rows disappear.
   const [batch, setBatch] = useState<{ items: Artifact[]; n: number; size: number; done: number; freed: number } | null>(null)
   const [gone, setGone] = useState<Set<string>>(new Set())
+  // The places the results cover, and the one the list is narrowed to.
+  const [scannedRoots, setScannedRoots] = useState<string[]>([])
+  const [view, setView] = useState<string | null>(null)
   const scanned = useRef(false)
 
   const drives = useDrives()
   const roots = settings.projectRoots
+  const off = new Set(settings.projectRootsOff)
+  const ticked = roots.filter((r) => !off.has(r))
+  const coveredBy = (r: string) => ticked.find((o) => o !== r && inside(r, o, platform)) ?? null
+  // What a full scan walks: ticked places, minus any inside another ticked one.
+  const toScan = ticked.filter((r) => !coveredBy(r))
+  const isScanned = (r: string) => scannedRoots.some((s) => inside(r, s, platform))
+
   const addRoots = (more: string[]) => {
-    const next = [...new Set([...roots, ...more])]
-    set("projectRoots", next)
-    return next
+    const fresh = more.filter((m) => !roots.some((r) => norm(r, platform) === norm(m, platform)))
+    if (fresh.length) set("projectRoots", [...roots, ...fresh])
+    // Re-adding a skipped place ticks it again.
+    const back = settings.projectRootsOff.filter((r) => !more.some((m) => norm(r, platform) === norm(m, platform)))
+    if (back.length !== settings.projectRootsOff.length) set("projectRootsOff", back)
   }
   const pick = async () => {
     const dir = await openDialog({ directory: true, multiple: true, title: "Choose folders to scan", defaultPath: roots[0] || undefined })
     const picked = typeof dir === "string" ? [dir] : Array.isArray(dir) ? dir : []
-    if (picked.length) void scan(addRoots(picked))
+    if (picked.length) addRoots(picked)
+  }
+  const toggleRoot = (r: string, v: boolean) => set("projectRootsOff", v ? settings.projectRootsOff.filter((x) => x !== r) : [...settings.projectRootsOff, r])
+  const removeRoot = (r: string) => {
+    set("projectRoots", roots.filter((x) => x !== r))
+    if (off.has(r)) set("projectRootsOff", settings.projectRootsOff.filter((x) => x !== r))
+    if (view === r) setView(null)
   }
 
-  const scan = async (list = roots) => {
-    if (!list.length) return void pick()
-    const root = list.length === 1 ? list[0] : `${list.length} locations`
+  /** Scan every ticked place, or with `only`, rescan those places and keep
+      the other places' results. */
+  const scan = async (only?: string[]) => {
+    const list = only ?? toScan
+    if (!list.length) return
+    const label = list.length === 1 ? list[0] : `${list.length} places`
+    const kept = only ? items.filter((a) => !list.some((r) => inside(a.path, r, platform))) : []
     scanned.current = true
     setScanning(true)
-    setItems([])
+    setItems(kept)
     setSelected(new Set())
     setGone(new Set())
-    setActivity({ kind: "busy", text: `Scanning ${root}` })
+    setActivity({ kind: "busy", text: `Scanning ${label}` })
     const offWalk = on<string>("project-walk", setWalking)
     const offFound = on<Artifact>("project-artifact", (a) => setItems((xs) => [...xs, a]))
     try {
       const all = await api.scanProjects(list, settings.projectDepth)
-      setItems(all)
+      setItems([...kept, ...all])
+      setScannedRoots((s) => (only ? [...s.filter((x) => !list.includes(x)), ...list] : list))
       const total = all.reduce((n, a) => n + a.size, 0)
       setActivity({ kind: "ok", text: `Found ${all.length} build folders · ${bytes(total)}` })
     } catch (e) {
@@ -71,23 +108,36 @@ export function Projects() {
     }
   }
 
+  // Results under a ticked place; a removed or skipped place's results hide.
+  const live = items.filter((a) => !gone.has(a.path) && ticked.some((r) => inside(a.path, r, platform)))
+  const inView = view ? live.filter((a) => inside(a.path, view, platform)) : live
+  const stats = (list: Artifact[]) => ({ n: list.length, size: list.reduce((n, a) => n + a.size, 0) })
+  const places: Place[] = roots.map((r) => ({
+    path: r,
+    drive: /^[A-Za-z]:\\?$/.test(r) || r === "/",
+    on: !off.has(r),
+    coveredBy: coveredBy(r),
+    found: isScanned(r) ? stats(live.filter((a) => inside(a.path, r, platform))) : null,
+  }))
+  const viewPlace = places.find((p) => p.path === view) ?? null
+
   const kinds = useMemo(() => {
     const m = new Map<string, { label: string; size: number; n: number }>()
-    for (const a of items) {
+    for (const a of inView) {
       const k = m.get(a.kind) ?? { label: a.label, size: 0, n: 0 }
       k.size += a.size
       k.n++
       m.set(a.kind, k)
     }
     return [...m.entries()].sort((a, b) => b[1].size - a[1].size)
-  }, [items])
+  }, [inView])
 
-  const shown = items
-    .filter((a) => !gone.has(a.path) && (kind === "all" || a.kind === kind))
+  const shown = inView
+    .filter((a) => kind === "all" || a.kind === kind)
     .sort((a, b) => (sort === "size" ? b.size - a.size : a.modified - b.modified))
-  const selItems = items.filter((a) => selected.has(a.path) && !gone.has(a.path))
+  const selItems = live.filter((a) => selected.has(a.path))
   const selBytes = selItems.reduce((n, a) => n + a.size, 0)
-  const total = items.filter((a) => !gone.has(a.path)).reduce((n, a) => n + a.size, 0)
+  const total = inView.reduce((n, a) => n + a.size, 0)
 
   const toggle = (p: string, v: boolean) => {
     const s = new Set(selected)
@@ -149,176 +199,182 @@ export function Projects() {
         title="Projects"
         lede={
           <>
-            Finds node_modules, Python venvs, Rust target folders and framework build caches under a folder. Each comes back with the project's install or build command.
+            Finds node_modules, Python venvs, Rust target folders and framework build caches in the places on the left. Each comes back with the project's install or build command.
           </>
         }
         actions={
           <>
             <SnapshotButton name="projects" />
-            <Button icon={<FolderOpen size={15} />} onClick={pick} disabled={scanning}>
-              Add folder
-            </Button>
-            <Tooltip text={`Add the drives chosen in Settings (${drives.roots.join(" ") || "none"}) and scan them whole.`}>
-              <Button icon={<HardDrive size={15} />} onClick={() => void scan(addRoots(drives.roots))} disabled={scanning || !drives.roots.length} data-testid="add-drives">
-                Add drives
-              </Button>
-            </Tooltip>
             {scanning ? (
               <Button icon={<Square size={13} />} onClick={() => void api.cancelProjectScan()}>
                 Stop
               </Button>
             ) : (
-              <Button variant="primary" icon={<Search size={15} />} onClick={() => void scan()} data-testid="scan-projects">
-                Scan
+              <Button variant="primary" icon={<Search size={15} />} onClick={() => void scan()} disabled={!toScan.length} data-testid="scan-projects">
+                {toScan.length ? `Scan ${toScan.length} place${toScan.length === 1 ? "" : "s"}` : "Scan"}
               </Button>
             )}
           </>
         }
       />
 
-      <div className="flex items-center gap-3 rounded-xl border border-border bg-surface px-3.5 py-2.5">
-        <FolderSearch size={15} className="shrink-0 text-subtle" />
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5" data-testid="project-root">
-          {roots.length === 0 && <span className="text-[12.5px] text-subtle">No folder chosen</span>}
-          {roots.map((r) => (
-            <span key={r} className="mono inline-flex h-6 max-w-[320px] items-center gap-1 rounded-md border border-border bg-surface-2 pl-2 pr-1 text-[12px]">
-              <span className="truncate" title={r}>
-                {r}
-              </span>
-              <button
-                type="button"
-                aria-label={`Remove ${r}`}
-                disabled={scanning}
-                onClick={() => set("projectRoots", roots.filter((x) => x !== r))}
-                className="grid h-4 w-4 place-items-center rounded text-subtle hover:text-text"
-              >
-                <X size={11} />
-              </button>
-            </span>
-          ))}
-        </div>
-        <label className="flex items-center gap-2 text-[12px] text-muted">
-          Depth
-          <InfoTip text="How many folders deep to look. Higher finds more nested projects but takes longer on big drives." />
-          <input
-            type="number"
-            min={2}
-            max={14}
-            value={settings.projectDepth}
-            onChange={(e) => set("projectDepth", Math.max(2, Math.min(14, Number(e.target.value) || 7)))}
-            className="mono h-7 w-14 rounded-md border border-border-strong bg-surface px-2 text-[12px] text-text"
-          />
-        </label>
-      </div>
+      <div className="flex min-h-0 flex-1 gap-3.5">
+        <Places
+          places={places}
+          total={scannedRoots.length ? stats(live) : null}
+          view={view}
+          setView={(p) => {
+            setView(p)
+            setKind("all")
+          }}
+          toggle={toggleRoot}
+          remove={removeRoot}
+          addFolder={() => void pick()}
+          addDrive={(r) => addRoots([r])}
+          drives={drives.all}
+          depth={settings.projectDepth}
+          setDepth={(n) => set("projectDepth", n)}
+          busy={scanning}
+        />
 
-      {(items.length > 0 || scanning) && (
-        <div className="flex flex-wrap items-center gap-2">
-          <Chip on={kind === "all"} onClick={() => setKind("all")}>
-            All <span className="mono text-subtle">{bytes(total)}</span>
-          </Chip>
-          {kinds.map(([k, v]) => (
-            <Chip key={k} on={kind === k} onClick={() => setKind(k)}>
-              <BrandIcon name={k} size={12} mono={kind === k} />
-              {v.label} <span className={cn("mono", kind === k ? "opacity-70" : "text-subtle")}>{v.n} · {bytes(v.size)}</span>
-            </Chip>
-          ))}
-          <span className="flex-1" />
-          <Button size="sm" variant="quiet" onClick={() => selectOlder(30)}>
-            Select unused 30+ days
-          </Button>
-          <Button size="sm" variant="quiet" onClick={() => setSort(sort === "size" ? "age" : "size")}>
-            Sort: {sort === "size" ? "largest" : "oldest"}
-          </Button>
-        </div>
-      )}
-
-      <Card className="flex min-h-[300px] flex-1 flex-col overflow-hidden">
-        {!scanning && items.length === 0 ? (
-          <Empty icon={<FolderSearch size={28} />} title={scanned.current ? "No build folders found" : "Scan a folder of projects"}>
-            {scanned.current
-              ? "Nothing that matches node_modules, a venv, a Rust target or a framework cache. Try a higher depth or another folder."
-              : "Pick the folder that holds your repositories, such as ~/code or D:\\Work. Only recognised build folders are ever listed or deleted."}
-          </Empty>
-        ) : (
-          <>
-            <div className="shrink-0 grid grid-cols-[18px_20px_minmax(0,1fr)_130px_110px_84px_28px] items-center gap-3 border-b border-border px-4 py-2.5 text-[11px] uppercase tracking-[0.06em] text-subtle">
-              <Checkbox
-                label="Select all shown"
-                checked={shown.length > 0 && shown.every((a) => selected.has(a.path))}
-                onChange={(v) => setSelected(v ? new Set(shown.map((a) => a.path)) : new Set())}
-              />
-              <span />
-              <span>Project</span>
-              <span>Kind</span>
-              <span>Last changed</span>
-              <span className="text-right">Size</span>
-              <span />
+        <div className="flex min-w-0 flex-1 flex-col gap-3">
+          {(inView.length > 0 || scanning) && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Chip on={kind === "all"} onClick={() => setKind("all")}>
+                All <span className="mono text-subtle">{bytes(total)}</span>
+              </Chip>
+              {kinds.map(([k, v]) => (
+                <Chip key={k} on={kind === k} onClick={() => setKind(k)}>
+                  <BrandIcon name={k} size={12} mono={kind === k} />
+                  {v.label} <span className={cn("mono", kind === k ? "opacity-70" : "text-subtle")}>{v.n} · {bytes(v.size)}</span>
+                </Chip>
+              ))}
+              <span className="flex-1" />
+              <Button size="sm" variant="quiet" onClick={() => selectOlder(30)}>
+                Select unused 30+ days
+              </Button>
+              <Button size="sm" variant="quiet" onClick={() => setSort(sort === "size" ? "age" : "size")}>
+                Sort: {sort === "size" ? "largest" : "oldest"}
+              </Button>
             </div>
-            <ul className="m-0 min-h-0 flex-1 overflow-y-auto min-h-[120px] list-none p-0" data-testid="artifact-list">
-              <AnimatePresence initial={false}>
-                {shown.map((a) => {
-                  const stale = a.modified && Date.now() / 1000 - a.modified > 30 * DAY
-                  return (
-                    <motion.li
-                      key={a.path}
-                      layout="position"
-                      initial={{ opacity: 0, y: 4 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, x: -16, transition: { duration: 0.18 } }}
-                      transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                      className="grid h-11 grid-cols-[18px_20px_minmax(0,1fr)_130px_110px_84px_28px] items-center gap-3 border-t border-border px-4 first:border-t-0 hover:bg-surface-2"
-                    >
-                      <Checkbox label={`Select ${a.project} ${a.label}`} checked={selected.has(a.path)} onChange={(v) => toggle(a.path, v)} />
-                      <BrandIcon name={a.kind} size={15} />
-                      <div className="min-w-0">
-                        <div className="truncate text-[13px] font-medium">{a.project}</div>
-                        <div className="mono truncate text-[11px] text-subtle" title={a.path}>
-                          {a.path}
-                        </div>
-                      </div>
-                      <span className="flex min-w-0 items-center text-[12.5px] text-muted">
-                        <span className="truncate">{a.label}</span>
-                        <InfoTip text={<ArtifactHelp a={a} />} />
-                      </span>
-                      <span className={cn("text-[12.5px]", stale ? "text-warn" : "text-muted")}>{ago(a.modified)}</span>
-                      <span className="mono text-right text-[12.5px]">{bytes(a.size)}</span>
-                      <IconButton label="Show in folder" className="h-6 w-6 border-transparent bg-transparent" onClick={() => void revealItemInDir(a.path).catch(() => {})}>
-                        <FolderOpen size={13} />
-                      </IconButton>
-                    </motion.li>
-                  )
-                })}
-              </AnimatePresence>
-            </ul>
-            {scanning && (
-              <div className="shrink-0 border-t border-border" data-testid="project-scan-progress">
-                <ProgressBar value={null} className="h-0.5 rounded-none" />
-                <div className="mono flex items-center gap-2 px-4 py-2 text-[11.5px] text-subtle">
-                  <span className="pulse-dot h-1.5 w-1.5 rounded-full bg-accent" />
-                  <span className="truncate">{walking || "Starting…"}</span>
-                  <span className="ml-auto shrink-0">{items.length} found</span>
-                </div>
-              </div>
-            )}
-          </>
-        )}
-        {items.length > 0 && (
-          <div className="shrink-0 flex items-center justify-between gap-4 border-t border-border bg-surface-2 px-4 py-2.5">
-            {batch ? (
-              <div className="min-w-0 flex-1">
-                <DeleteProgress done={batch.done} total={batch.n} freed={batch.freed} label="folders" format={bytes} />
-              </div>
-            ) : (
-              <span className="mono text-[12.5px]">
-                {selItems.length} selected · <AnimatedNumber value={selBytes} format={(n) => bytes(n)} />
+          )}
+
+          <Card className="flex min-h-[300px] flex-1 flex-col overflow-hidden">
+            <div className="flex shrink-0 items-center gap-2.5 border-b border-border px-4 py-2.5" data-testid="project-view">
+              <span className={cn("truncate text-[13px] font-semibold", viewPlace && "mono")}>{viewPlace ? viewPlace.path : "Everywhere"}</span>
+              <span className="truncate text-[12.5px] text-subtle">
+                {viewPlace
+                  ? viewPlace.found
+                    ? `${viewPlace.found.n} build folder${viewPlace.found.n === 1 ? "" : "s"} · ${bytes(viewPlace.found.size)}`
+                    : "Not scanned yet"
+                  : scannedRoots.length
+                    ? `${live.length} build folder${live.length === 1 ? "" : "s"} in ${scannedRoots.length} place${scannedRoots.length === 1 ? "" : "s"}`
+                    : `${toScan.length} place${toScan.length === 1 ? "" : "s"} to scan`}
               </span>
+              <span className="flex-1" />
+              {viewPlace && viewPlace.on && !scanning && (
+                <Button size="sm" icon={<Search size={13} />} onClick={() => void scan([viewPlace.coveredBy ?? viewPlace.path])} data-testid="scan-place">
+                  {viewPlace.coveredBy ? `Scan ${viewPlace.coveredBy}` : "Scan this place"}
+                </Button>
+              )}
+            </div>
+            {!scanning && shown.length === 0 && inView.length === 0 ? (
+              <Empty
+                icon={<FolderSearch size={28} />}
+                title={roots.length === 0 ? "Add a folder of projects" : viewPlace && !viewPlace.on ? "This place is skipped" : viewPlace && !viewPlace.found ? "Not scanned yet" : scanned.current ? "No build folders found" : "Scan a folder of projects"}
+              >
+                {roots.length === 0
+                  ? "Add the folder that holds your repositories, such as ~/code or D:\\Work, from Places. Nothing is scanned until you press Scan, and only recognised build folders are ever listed or deleted."
+                  : viewPlace && !viewPlace.on
+                    ? "Tick it in Places to include it in the next scan."
+                    : viewPlace && !viewPlace.found
+                      ? "Scan this place to list its build folders. The other places keep their results."
+                      : scanned.current
+                        ? "Nothing that matches node_modules, a venv, a Rust target or a framework cache. Try a higher depth or another folder."
+                        : "Press Scan to look through the ticked places. Only recognised build folders are ever listed or deleted."}
+              </Empty>
+            ) : (
+              <>
+                <div className="shrink-0 grid grid-cols-[18px_20px_minmax(0,1fr)_130px_110px_84px_28px] items-center gap-3 border-b border-border px-4 py-2.5 text-[11px] uppercase tracking-[0.06em] text-subtle">
+                  <Checkbox
+                    label="Select all shown"
+                    checked={shown.length > 0 && shown.every((a) => selected.has(a.path))}
+                    onChange={(v) => setSelected(v ? new Set(shown.map((a) => a.path)) : new Set())}
+                  />
+                  <span />
+                  <span>Project</span>
+                  <span>Kind</span>
+                  <span>Last changed</span>
+                  <span className="text-right">Size</span>
+                  <span />
+                </div>
+                <ul className="m-0 min-h-0 flex-1 overflow-y-auto min-h-[120px] list-none p-0" data-testid="artifact-list">
+                  <AnimatePresence initial={false}>
+                    {shown.map((a) => {
+                      const stale = a.modified && Date.now() / 1000 - a.modified > 30 * DAY
+                      return (
+                        <motion.li
+                          key={a.path}
+                          layout="position"
+                          initial={{ opacity: 0, y: 4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, x: -16, transition: { duration: 0.18 } }}
+                          transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                          className="grid h-11 grid-cols-[18px_20px_minmax(0,1fr)_130px_110px_84px_28px] items-center gap-3 border-t border-border px-4 first:border-t-0 hover:bg-surface-2"
+                        >
+                          <Checkbox label={`Select ${a.project} ${a.label}`} checked={selected.has(a.path)} onChange={(v) => toggle(a.path, v)} />
+                          <BrandIcon name={a.kind} size={15} />
+                          <div className="min-w-0">
+                            <div className="truncate text-[13px] font-medium">{a.project}</div>
+                            <div className="mono truncate text-[11px] text-subtle" title={a.path}>
+                              {a.path}
+                            </div>
+                          </div>
+                          <span className="flex min-w-0 items-center text-[12.5px] text-muted">
+                            <span className="truncate">{a.label}</span>
+                            <InfoTip text={<ArtifactHelp a={a} />} />
+                          </span>
+                          <span className={cn("text-[12.5px]", stale ? "text-warn" : "text-muted")}>{ago(a.modified)}</span>
+                          <span className="mono text-right text-[12.5px]">{bytes(a.size)}</span>
+                          <IconButton label="Show in folder" className="h-6 w-6 border-transparent bg-transparent" onClick={() => void revealItemInDir(a.path).catch(() => {})}>
+                            <FolderOpen size={13} />
+                          </IconButton>
+                        </motion.li>
+                      )
+                    })}
+                  </AnimatePresence>
+                </ul>
+                {scanning && (
+                  <div className="shrink-0 border-t border-border" data-testid="project-scan-progress">
+                    <ProgressBar value={null} className="h-0.5 rounded-none" />
+                    <div className="mono flex items-center gap-2 px-4 py-2 text-[11.5px] text-subtle">
+                      <span className="pulse-dot h-1.5 w-1.5 rounded-full bg-accent" />
+                      <span className="truncate">{walking || "Starting…"}</span>
+                      <span className="ml-auto shrink-0">{items.length} found</span>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
-            <Button variant="danger" size="sm" className="h-[30px] px-3" icon={<Trash2 size={14} />} disabled={!selItems.length || scanning} onClick={() => setConfirm(true)} data-testid="delete-artifacts">
-              Delete selected
-            </Button>
-          </div>
-        )}
-      </Card>
+            {live.length > 0 && (
+              <div className="shrink-0 flex items-center justify-between gap-4 border-t border-border bg-surface-2 px-4 py-2.5">
+                {batch ? (
+                  <div className="min-w-0 flex-1">
+                    <DeleteProgress done={batch.done} total={batch.n} freed={batch.freed} label="folders" format={bytes} />
+                  </div>
+                ) : (
+                  <span className="mono text-[12.5px]">
+                    {selItems.length} selected · <AnimatedNumber value={selBytes} format={(n) => bytes(n)} />
+                  </span>
+                )}
+                <Button variant="danger" size="sm" className="h-[30px] px-3" icon={<Trash2 size={14} />} disabled={!selItems.length || scanning} onClick={() => setConfirm(true)} data-testid="delete-artifacts">
+                  Delete selected
+                </Button>
+              </div>
+            )}
+          </Card>
+        </div>
+      </div>
 
       <Dialog
         open={confirm}
