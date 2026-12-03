@@ -359,12 +359,64 @@ fn parse_probe(json: &str) -> WinProbe {
     }
 }
 
+/// Just the compressed-store size, for live stats. Cheap on macOS.
+#[cfg(target_os = "macos")]
+pub fn compressed_now() -> Option<u64> {
+    mac_vm().map(|v| v.compressed).filter(|n| *n > 0)
+}
+
 /// Just the compressed-store size, for live stats.
+#[cfg(not(target_os = "macos"))]
 pub fn compressed_now() -> Option<u64> {
     if !cfg!(windows) {
         return None;
     }
     powershell("(Get-Process -Name 'Memory Compression' -ErrorAction SilentlyContinue).WorkingSet64")?.trim().parse().ok()
+}
+
+/// macOS memory figures read straight from the kernel's VM counters.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MacVm {
+    /// Free, inactive and purgeable pages: what apps can get without paging.
+    pub available: u64,
+    /// RAM the memory compressor occupies.
+    pub compressed: u64,
+}
+
+/// sysinfo 0.37 subtracts the compressor's pages from "available", which
+/// hits 0 whenever the compressor holds more than free + inactive (any busy
+/// Mac under pressure). Compressed pages aren't part of free or inactive, so
+/// they don't belong in that sum at all.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn mac_vm_from(free: u64, inactive: u64, purgeable: u64, compressor: u64, page: u64) -> MacVm {
+    MacVm {
+        available: free.saturating_add(inactive).saturating_add(purgeable).saturating_mul(page),
+        compressed: compressor.saturating_mul(page),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn mac_vm() -> Option<MacVm> {
+    // SAFETY: host_statistics64 fills a vm_statistics64 of the size we pass.
+    unsafe {
+        let mut stat: libc::vm_statistics64 = std::mem::zeroed();
+        let mut count = libc::HOST_VM_INFO64_COUNT;
+        #[allow(deprecated)]
+        let host = libc::mach_host_self();
+        let ok = libc::host_statistics64(host, libc::HOST_VM_INFO64, &mut stat as *mut _ as *mut libc::integer_t, &mut count);
+        if ok != libc::KERN_SUCCESS {
+            return None;
+        }
+        let page = u64::try_from(libc::sysconf(libc::_SC_PAGESIZE)).ok().filter(|p| *p > 0)?;
+        Some(mac_vm_from(
+            u64::from(stat.free_count),
+            u64::from(stat.inactive_count),
+            u64::from(stat.purgeable_count),
+            u64::from(stat.compressor_page_count),
+            page,
+        ))
+    }
 }
 
 pub fn drives() -> Vec<Drive> {
@@ -442,6 +494,17 @@ pub fn is_admin() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_available_ignores_the_compressor() {
+        // A 16 GB Mac under pressure: 0.5 GB free, 3 GB inactive, 4 GB compressed.
+        let page = 16384;
+        let gb = |n: f64| (n * 1024.0 * 1024.0 * 1024.0 / page as f64) as u64;
+        let v = mac_vm_from(gb(0.5), gb(3.0), 0, gb(4.0), page);
+        assert_eq!(v.available, (gb(0.5) + gb(3.0)) * page);
+        assert_eq!(v.compressed, gb(4.0) * page);
+        assert!(v.available > 3 * 1024 * 1024 * 1024);
+    }
 
     #[test]
     fn parses_the_windows_probe() {

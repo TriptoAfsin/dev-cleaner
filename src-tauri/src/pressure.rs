@@ -373,7 +373,8 @@ mod os {
         pub fn read(&mut self) -> Raw {
             self.sys.refresh_memory();
             let total = self.sys.total_memory();
-            let avail = self.sys.available_memory();
+            // sysinfo's own figure reads 0 whenever the compressor is busy.
+            let avail = crate::sysinfo_dev::mac_vm().map(|v| v.available).unwrap_or_else(|| self.sys.available_memory());
             let (swap_total, swap_used) = run("/usr/sbin/sysctl", &["-n", "vm.swapusage"]).and_then(|s| parse_swapusage(&s)).unwrap_or((0, 0));
             let now = Instant::now();
             let pageins = run("/usr/bin/vm_stat", &[]).and_then(|s| parse_vm_stat_pageins(&s));

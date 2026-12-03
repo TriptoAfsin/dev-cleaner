@@ -44,7 +44,9 @@ impl Monitor {
         sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind());
         let compressed = Arc::new(AtomicU64::new(0));
         let last_live = Arc::new(AtomicU64::new(unix_now()));
-        if cfg!(windows) {
+        // macOS reads it on every live tick too; this keeps it fresh for the
+        // pressure history while nobody is looking.
+        if cfg!(any(windows, target_os = "macos")) {
             let c = Arc::clone(&compressed);
             let seen = Arc::clone(&last_live);
             std::thread::spawn(move || {
@@ -126,13 +128,22 @@ pub fn live(m: &Monitor) -> LiveStats {
     // Only the count is needed here. Refreshing nothing per process skips the
     // per-process handle work and leaves the CPU baseline for the process list.
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut mem_available = sys.available_memory();
+    // macOS: sysinfo's "available" drops to 0 under compression; read the
+    // kernel counters ourselves (cheap), and keep the compressed size fresh.
+    #[cfg(target_os = "macos")]
+    if let Some(v) = crate::sysinfo_dev::mac_vm() {
+        mem_available = v.available;
+        m.compressed.store(v.compressed, Ordering::Relaxed);
+    }
     let compressed = Some(m.compressed.load(Ordering::Relaxed)).filter(|n| *n > 0);
     LiveStats {
         cpu: sys.global_cpu_usage(),
         cores: sys.cpus().iter().map(|c| c.cpu_usage()).collect(),
         mem_total: sys.total_memory(),
         mem_used: sys.used_memory(),
-        mem_available: sys.available_memory(),
+        mem_available,
         swap_total: sys.total_swap(),
         swap_used: sys.used_swap(),
         compressed,
