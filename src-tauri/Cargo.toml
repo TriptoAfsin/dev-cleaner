@@ -1,6 +1,6 @@
 [package]
 name = "dev-cleaner"
-version = "0.7.5"
+version = "0.7.6"
 description = "Reclaim disk and memory from developer caches, processes and ports"
 authors = ["Tripto Afsin"]
 license = "MIT"

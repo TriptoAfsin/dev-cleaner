@@ -7,6 +7,8 @@ section matching the tag.
 
 ## [Unreleased]
 
+## [0.7.6] - 2026-12-03
+
 ### Fixed
 - **Memory** on macOS no longer reads "0 B free" when the memory compressor is busy. Free memory now counts free, inactive and purgeable pages from the kernel directly, so the sidebar badge, the pressure history and the committed figure are right under pressure.
 - **Memory** on macOS shows how much RAM the compressor holds; it used to show "—".
