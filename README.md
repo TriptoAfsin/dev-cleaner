@@ -138,6 +138,19 @@ git push && git push --tags
 
 Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`: Windows (msi, setup exe, portable zip), macOS (arm64, x64) and Linux (AppImage, deb, rpm) builds, a draft release with notes from `CHANGELOG.md`, and `SHA256SUMS.txt`. Homebrew picks up new releases automatically; Scoop is updated as soon as the release is published (`.github/workflows/scoop.yml` runs the bucket's Excavator, with its hourly schedule as a fallback); WinGet gets a PR from `.github/workflows/winget.yml` (see `packaging/winget/README.md`).
 
+## Why aren't the downloads signed?
+
+Code signing costs money every year: Apple charges $99 a year, and Windows certificates usually cost more. Dev Cleaner is free, so the downloads on GitHub aren't signed yet. If you'd rather be careful:
+
+- **Windows:** get it from the [Microsoft Store](https://apps.microsoft.com/detail/9N1VVF6949HW). Microsoft signs the Store build and keeps it up to date.
+- **Any download:** check it against the SHA-256 checksums published with each release, or build it from source.
+
+Signed downloads on every platform are the plan. [Supporting the project](#support) helps pay for the certificates.
+
+## Support
+
+This project is free and open source. If it saves you time, you can support [Team 21](https://t21.dev) on [Patreon](https://www.patreon.com/triptex). It pays for code signing, app store fees and servers. In Bangladesh? You can support in taka on [SupportKori](https://www.supportkori.com/triptex).
+
 ## License
 
 MIT © Tripto Afsin. See [LICENSE](LICENSE) and the [terms of use](#terms-of-use-and-disclaimer) above.
